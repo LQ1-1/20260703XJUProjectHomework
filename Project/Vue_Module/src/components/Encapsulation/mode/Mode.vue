@@ -6,79 +6,62 @@ import '../../../css/mode.css'
 
 const router = useRouter()
 const route = useRoute()
-const hasEnteredModeSelect = ref(false)
-
+const musicEnabled = ref(false)
 let backgroundMusic: PlayAudio | undefined
 
-function startModeSelect(): void {
-  if (hasEnteredModeSelect.value) return
+function toggleMusic(): void {
+  if (musicEnabled.value) {
+    backgroundMusic?.stop()
+    backgroundMusic = undefined
+    musicEnabled.value = false
+    return
+  }
 
-  hasEnteredModeSelect.value = true
   backgroundMusic = new PlayAudio('/assets/audio/DasBoat2.wav', 116)
+  musicEnabled.value = true
   void backgroundMusic.loopTheAudio(true)
 }
 
-onBeforeUnmount(() => {
-  backgroundMusic?.stop()
-  backgroundMusic = undefined
-})
+onBeforeUnmount(() => backgroundMusic?.stop())
 
-function enterOnlineMode() {
-  router.push({
-    name: 'Login',
-    query: route.query,
-  })
-}
-
-function enterOnlineDemoMode() {
-  router.push({
-    name: 'Login',
-    query: {
-      ...route.query,
-      mode: 'online-demo',
-    },
-  })
-}
-
-function enterOfflineMode() {
-  router.push({
-    name: 'UboatGame_Offline',
-    query: route.query,
-  })
+function enterOfflineMode(): void {
+  void router.push({ name: 'UboatGame_Offline', query: route.query })
 }
 </script>
 
 <template>
-  <main class="mode-container" @pointerdown.self="startModeSelect">
-    <section v-if="!hasEnteredModeSelect" class="mode-card mode-card--start" aria-label="开始游戏" @pointerdown="startModeSelect">
-      <header class="mode-header">
-        <p>U-BOOT COMMAND</p>
-        <h1>点击开始</h1>
+  <main class="mode-container">
+    <div class="mode-frame">
+      <header class="mode-masthead">
+        <div class="mode-identity">
+          <span class="mode-identity__mark" aria-hidden="true"></span>
+          <span>潜艇模拟器</span>
+        </div>
+        <button class="mode-audio" type="button" aria-label="入口音乐" :aria-pressed="musicEnabled" @click="toggleMusic">
+          <span class="mode-audio__lamp" aria-hidden="true"></span>
+          音乐<span>{{ musicEnabled ? '开' : '关' }}</span>
+        </button>
       </header>
-    </section>
 
-    <section v-else class="mode-card" aria-label="游戏模式选择">
-      <header class="mode-header">
-        <p>U-BOOT COMMAND</p>
-        <h1>选择作战模式</h1>
-      </header>
+      <section class="mode-hero" aria-labelledby="mode-title">
+        <div class="mode-hero__content">
+          <p class="mode-type">TYPE VII D</p>
+          <h1 id="mode-title">U-BOOT</h1>
+          <p class="mode-subtitle">北大西洋巡航</p>
+          <button class="mode-launch" type="button" @click="enterOfflineMode">
+            <span><strong>开始巡航</strong><small>离线单人</small></span>
+            <span class="mode-launch__arrow" aria-hidden="true">→</span>
+          </button>
+        </div>
+      </section>
 
-      <div class="mode-actions">
-        <button class="mode-option mode-option--online" type="button" @click="enterOnlineMode">
-          <span>ONLINE</span>
-          <strong>联机模式</strong>
-        </button>
-
-        <button class="mode-option mode-option--demo" type="button" @click="enterOnlineDemoMode">
-          <span>DEMO</span>
-          <strong>演示模式</strong>
-        </button>
-
-        <button class="mode-option mode-option--offline" type="button" @click="enterOfflineMode">
-          <span>OFFLINE</span>
-          <strong>离线模式</strong>
-        </button>
-      </div>
-    </section>
+      <dl class="mode-controls" aria-label="键盘操作">
+        <div><dt><kbd>W</kbd> <kbd>S</kbd></dt><dd>前进 / 倒退</dd></div>
+        <div><dt><kbd>A</kbd> <kbd>D</kbd></dt><dd>转向</dd></div>
+        <div><dt><kbd>K</kbd> <kbd>L</kbd></dt><dd>上浮 / 下潜</dd></div>
+        <div><dt><kbd>F</kbd></dt><dd>瞄准观察</dd></div>
+        <div><dt><kbd>SPACE</kbd></dt><dd>发射鱼雷</dd></div>
+      </dl>
+    </div>
   </main>
 </template>

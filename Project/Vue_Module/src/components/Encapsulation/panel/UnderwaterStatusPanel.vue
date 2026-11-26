@@ -54,7 +54,7 @@ const HEADING_OPTIONS = buildHeadingOptions()
 
 // -------------------- Props --------------------
 const props = defineProps<{
-  mode: 'full' | 'compact'
+  forceCompact?: boolean
   depthMeters: number
   speedKnots: number
   headingDegrees: number
@@ -76,6 +76,8 @@ const emit = defineEmits<{
 }>()
 
 // -------------------- 内部状态 --------------------
+const expanded = ref(false)
+const mode = computed(() => expanded.value && !props.forceCompact ? 'full' : 'compact')
 const selectedSpeedFraction = ref<number | string>(MANUAL_SPEED_COMMAND)
 const selectedHeadingString = ref(MANUAL_HEADING_COMMAND)
 const showTorpedoComputer = ref(false)
@@ -174,85 +176,62 @@ watch(showTorpedoComputer, (newValue, oldValue) => {
 </script>
 
 <template>
-  <!-- 以侧边栏的形式 -->
   <aside class="underwater-status" :class="`underwater-status--${mode}`" aria-label="航行信息">
+    <header class="instrument-header">
+      <h2>航行仪表</h2>
+      <button
+        v-if="!forceCompact"
+        type="button"
+        class="instrument-layout-toggle"
+        :aria-expanded="expanded"
+        @click="expanded = !expanded"
+      >
+        {{ expanded ? '收起仪表' : '展开仪表' }}
+      </button>
+    </header>
+
     <dl class="instrument-strip">
       <div>
         <dt>潜深</dt>
-        <dd>{{ depthMeters.toFixed(1) }} m</dd>
+        <dd>{{ depthMeters.toFixed(1) }} <small>m</small></dd>
       </div>
       <div>
         <dt>航速</dt>
-        <dd>{{ speedKnots.toFixed(1) }} kn</dd>
+        <dd>{{ speedKnots.toFixed(1) }} <small>kn</small></dd>
         <select v-model="selectedSpeedFraction" class="instrument-select" aria-label="航速指令" @change="blurSelect">
-          <option v-for="opt in SPEED_OPTIONS" :key="opt.value" :value="opt.value">
-            {{ opt.label }}
-          </option>
+          <option v-for="opt in SPEED_OPTIONS" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
         </select>
       </div>
       <div>
         <dt>航向</dt>
-        <dd>{{ headingDegrees.toFixed(0).padStart(3, '0') }}°</dd>
+        <dd>{{ headingDegrees.toFixed(0).padStart(3, '0') }}<small>°</small></dd>
         <select v-model="selectedHeadingString" class="instrument-select" aria-label="航向指令" @change="blurSelect">
-          <option v-for="opt in HEADING_OPTIONS" :key="opt.value" :value="opt.value">
-            {{ opt.label }}
-          </option>
+          <option v-for="opt in HEADING_OPTIONS" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
         </select>
       </div>
       <div>
-        <dt>状态</dt>
-        <dd>{{ navigationState }}</dd>
+        <dt>航行状态</dt>
+        <dd class="instrument-state"><span aria-hidden="true"></span>{{ navigationState }}</dd>
       </div>
+    </dl>
 
-      <div class="bearing-compass-row">
-        <BearingCompassPanel :heading-degrees="headingDegrees"
-          :periscope-relative-bearing-degrees="periscopeRelativeBearingDegrees" />
-      </div>
+    <BearingCompassPanel
+      :heading-degrees="headingDegrees"
+      :periscope-relative-bearing-degrees="periscopeRelativeBearingDegrees"
+    />
 
-      <div>
-        <dt>世界坐标-测试使用</dt>
-        <dd>坐标:{{ submarineWorldX.toFixed(1) }},{{ submarineWorldZ.toFixed(1) }}</dd>
-      </div>
-      <div>
-        <dt>鱼雷</dt>
-        <dd>剩余鱼雷：{{ remainingTorpedoes }}</dd>
+    <dl class="instrument-log">
+      <div><dt>剩余鱼雷</dt><dd>{{ remainingTorpedoes }}</dd></div>
+      <div v-if="mode === 'full'">
+        <dt>世界坐标</dt>
+        <dd>{{ submarineWorldX.toFixed(1) }}, {{ submarineWorldZ.toFixed(1) }}</dd>
       </div>
     </dl>
 
     <div class="computer-switches" aria-label="计算机开关">
-      <fieldset>
-        <legend>是否打开AOB计算机</legend>
-        <label>
-          <input v-model="showAOBComputer" type="radio" :value="true" />
-          true
-        </label>
-        <label>
-          <input v-model="showAOBComputer" type="radio" :value="false" />
-          false
-        </label>
-      </fieldset>
-      <fieldset>
-        <legend>是否打开测距计算机</legend>
-        <label>
-          <input v-model="showRangeComputer" type="radio" :value="true" />
-          true
-        </label>
-        <label>
-          <input v-model="showRangeComputer" type="radio" :value="false" />
-          false
-        </label>
-      </fieldset>
-      <fieldset>
-        <legend>是否打开鱼雷弹道计算机</legend>
-        <label>
-          <input v-model="showTorpedoComputer" type="radio" :value="true" />
-          true
-        </label>
-        <label>
-          <input v-model="showTorpedoComputer" type="radio" :value="false" />
-          false
-        </label>
-      </fieldset>
+      <button type="button" :aria-pressed="showAOBComputer" @click="showAOBComputer = !showAOBComputer">舰艏角</button>
+      <button type="button" :aria-pressed="showRangeComputer" @click="showRangeComputer = !showRangeComputer">测距</button>
+      <button type="button" :aria-pressed="showTorpedoComputer" @click="showTorpedoComputer = !showTorpedoComputer">弹道计算</button>
     </div>
 
     <div v-if="showTorpedoComputer || showRangeComputer || showAOBComputer" class="computer-stack">

@@ -6,15 +6,22 @@ export interface OceanSurfaceSample {
   displacement: THREE.Vector2
 }
 
+export interface OceanWindState {
+  direction: THREE.Vector2
+  speed: number
+  directionDegrees: number
+  transitionProgress: number
+}
+
 export interface OceanSimulation {
   readonly size: number
   readonly resolution: number
   readonly mode: 'gpu' | 'cpu'
 
   update(delta: number): boolean
-  renderReflection?(scene: THREE.Scene, camera: THREE.PerspectiveCamera, oceanMesh: THREE.Object3D): void
   sampleSurfaceAt(x: number, z: number): OceanSurfaceSample
-  applyToGeometry(geometry: THREE.PlaneGeometry, centerX: number, centerZ: number): void
+  setWind?(direction: THREE.Vector2, speed: number, transitionSeconds?: number): void
+  getWindState?(): OceanWindState
   dispose(): void
 }
 
@@ -25,9 +32,7 @@ export interface OceanSimulationOptions {
   wavePatchSize?: number
   resolution: number
   windSpeed: number
-  fetch: number
   windDirection: THREE.Vector2
-  gamma: number
   heightScale: number
   choppiness: number
   sampleHz: number

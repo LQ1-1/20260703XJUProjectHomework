@@ -15,10 +15,15 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import type { Updatable, GameEngine } from '../engine/GameEngine'
 import type { CollisionEntitySnapshot, CollisionEvent } from '../modules/hitdetect'
 import { CollisionDecision, CollisionSituationType } from '../modules/hitdetect.ts'
-import { normalizeSubmarine, disposeObject } from '../modules/modelUtils'
+import {
+  normalizeObjectToRealDimensions,
+  normalizeSubmarine,
+  disposeObject,
+  type ModelRealDimensions,
+} from '../modules/modelUtils'
 import { findPropellerMeshes, updatePropellerRotation } from '../modules/propellerAnimation'
 import { PropellerBubbleTrail } from '../modules/propellerBubbleTrail'
-import { MODEL_LENGTH_SCENE, METERS_TO_SCENE, GAME_SPEED_MULTIPLIER } from '../constant/sceneUnits'
+import { MODEL_LENGTH_SCENE, METERS_TO_SCENE, SCENE_TO_METERS, GAME_SPEED_MULTIPLIER } from '../constant/sceneUnits'
 import { GameEntityRegistry } from '../entitymanager/GameEntityRegistry.ts'
 import { TorpedoExplosion } from '../ExplosionSplashEffect/explosionSplashEffect.ts'
 import PlayAudio from '@/common/audiotool/PlayAudio.ts'
@@ -71,6 +76,10 @@ export interface TorpedoOptions {
 
   /** 模型管理对象 */
   entityRegistry: GameEntityRegistry
+  metersToScene?: number
+  sceneToMeters?: number
+  realDimensions?: ModelRealDimensions
+  onDispose?: (torpedo: TorpedorController) => void
 }
 
 export class TorpedorController implements Updatable {
@@ -84,6 +93,7 @@ export class TorpedorController implements Updatable {
   public readonly modelHeight: number
   public readonly torpedoType: TorpedoType
   public readonly maxLifetime: number
+  public onDisposed?: (torpedo: TorpedorController) => void
 
   /** 保存模型管理对象 */
   private readonly entityRegistry: GameEntityRegistry
@@ -93,12 +103,15 @@ export class TorpedorController implements Updatable {
   public depth: number
   public initialDepth: number
   public finalDepth: number
+  private readonly sceneToMeters: number
 
   private age = 0
   private movementDelta = new THREE.Vector3()
 
   private disposed = false  //判断鱼雷模型是否被清理的标志位
   private hit = false //判断鱼雷是否命中船只
+  private isPhysicsControlled = false
+  private readonly onDispose: ((torpedo: TorpedorController) => void) | undefined
 
   // ---- 外部引用 ----
   private engine: GameEngine
@@ -119,6 +132,8 @@ export class TorpedorController implements Updatable {
       maxLifetime: number,
       modelLength: number,
       modelHeight: number
+      sceneToMeters: number
+      onDispose?: (torpedo: TorpedorController) => void
     },
     entityRegistry: GameEntityRegistry
   ) {
@@ -138,13 +153,21 @@ export class TorpedorController implements Updatable {
     this.entityRegistry = entityRegistry
     this.torpedoType = options.torpedoType
     this.maxLifetime = options.maxLifetime
+    this.sceneToMeters = options.sceneToMeters
+    this.onDispose = options.onDispose
   }
 
   /** 异步工厂：加载鱼雷模型并创建完整控制器 */
   static async create(
     engine: GameEngine,
     options: TorpedoOptions): Promise<TorpedorController> {
-    const config = TORPEDO_CONFIGS[options.torpedoType]
+    const metersToScene = options.metersToScene ?? METERS_TO_SCENE
+    const sceneToMeters = options.sceneToMeters ?? SCENE_TO_METERS
+    const baseConfig = TORPEDO_CONFIGS[options.torpedoType]
+    const config = {
+      speed: (baseConfig.speed / METERS_TO_SCENE) * metersToScene,
+      maxLifetime: baseConfig.maxLifetime,
+    }
 
     const initialDepth = options.initialDepth ?? options.depth ?? 0
     const finalDepth = (options.finalDepth ?? options.depth ?? initialDepth) + TORPEDO_FINAL_DEPTH_OFFSET
@@ -158,7 +181,11 @@ export class TorpedorController implements Updatable {
     const visual = gltf.scene
 
     // 鱼雷归一化到场景比例
-    normalizeSubmarine(visual, MODEL_LENGTH_SCENE * 0.15, 0)
+    if (options.realDimensions) {
+      normalizeObjectToRealDimensions(visual, options.realDimensions)
+    } else {
+      normalizeSubmarine(visual, MODEL_LENGTH_SCENE * 0.15, 0)
+    }
     visual.traverse((child) => {
       if (!(child instanceof THREE.Mesh)) return
       const materials = Array.isArray(child.material) ? child.material : [child.material]
@@ -199,6 +226,8 @@ export class TorpedorController implements Updatable {
         finalDepth,
         modelLength: modelSize.x,
         modelHeight: modelSize.y,
+        sceneToMeters,
+        onDispose: options.onDispose,
       },
       options.entityRegistry,
     )
@@ -208,19 +237,24 @@ export class TorpedorController implements Updatable {
       maxPropellers: 1,
       label: 'torpedo',
     })
-    if (torpedo.propellers.length > 0) {
-      torpedo.propellerBubbleTrail = new PropellerBubbleTrail(engine, {
-        sources: torpedo.propellers,
-        getSpeed: () => torpedo.currentSpeed,
-        maxBubbles: 140,
-        emitRate: 28,
-      })
-      engine.scene.add(torpedo.propellerBubbleTrail.root)
-      engine.addUpdatable(torpedo.propellerBubbleTrail)
-    }
-
-    engine.scene.add(torpedo.root)
+    // Mesh origins need not coincide with the propeller hub on imported models.
+    const stern = new THREE.Object3D()
+    bbox.getCenter(stern.position)
+    stern.position.x = bbox.min.x
+    root.add(stern)
+    torpedo.propellerBubbleTrail = new PropellerBubbleTrail(engine, {
+      sources: [stern],
+      getSpeed: () => root.position.y < 0 ? torpedo.currentSpeed : 0,
+      denseWake: true,
+      maxBubbles: 1300,
+      emitRate: 215,
+      lifetime: [2.6, 4.2],
+      size: 0.48,
+      opacity: 1,
+    })
+    engine.scene.add(torpedo.root, torpedo.propellerBubbleTrail.root)
     engine.addUpdatable(torpedo)
+    engine.addUpdatable(torpedo.propellerBubbleTrail)
 
     return torpedo
   }
@@ -228,6 +262,18 @@ export class TorpedorController implements Updatable {
   /** 鱼雷是否已过期（超时或命中销毁） */
   get isExpired(): boolean {
     return this.disposed || this.age >= this.maxLifetime
+  }
+
+  get depthMeters(): number {
+    return this.depth * this.sceneToMeters
+  }
+
+  get speedKmh(): number {
+    return this.currentSpeed * this.sceneToMeters * 3.6
+  }
+
+  enablePhysicsControl(): void {
+    this.isPhysicsControlled = true
   }
 
   update(delta: number): void {
@@ -246,15 +292,16 @@ export class TorpedorController implements Updatable {
       directionMultiplier: -1,
     })
 
-    this.movementDelta.set(
-      Math.cos(this.heading) * this.currentSpeed * delta,
-      0,
-      -Math.sin(this.heading) * this.currentSpeed * delta,
-    )
-    this.root.position.add(this.movementDelta)
-
     this.depth = this.currentDepthForAge()
-    this.root.position.y = -this.depth
+    if (!this.isPhysicsControlled) {
+      this.movementDelta.set(
+        Math.cos(this.heading) * this.currentSpeed * delta,
+        0,
+        -Math.sin(this.heading) * this.currentSpeed * delta,
+      )
+      this.root.position.add(this.movementDelta)
+      this.root.position.y = -this.depth
+    }
   }
 
   private currentDepthForAge(): number {
@@ -342,6 +389,8 @@ export class TorpedorController implements Updatable {
 
 
     this.entityRegistry.unregister(this.id)
+    this.onDispose?.(this)
+    this.onDisposed?.(this)
     this.propellerBubbleTrail?.dispose()
     this.engine.removeUpdatable(this)
     this.root.removeFromParent()

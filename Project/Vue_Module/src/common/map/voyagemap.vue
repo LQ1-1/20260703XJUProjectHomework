@@ -170,6 +170,7 @@ onBeforeUnmount(() => {
     </div>
 
     <div class="voyage-map__tools" @pointerdown.stop @wheel.stop.prevent>
+      <span class="voyage-map__title" aria-hidden="true">航海图</span>
       <button type="button" title="回到潜艇" aria-label="回到潜艇" @click="recenterOnSubmarine">
         ⌖
       </button>

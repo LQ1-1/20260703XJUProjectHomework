@@ -1,21 +1,22 @@
 .voyage-map {
   position: absolute;
-  right: 16px;
-  bottom: 16px;
+  right: var(--hud-margin, 18px);
+  bottom: var(--hud-margin, 18px);
   z-index: 8;
-  width: 320px;
-  height: 320px;
+  width: clamp(184px, 21vw, 264px);
+  height: clamp(172px, 21vw, 250px);
   overflow: hidden;
-  border: 1px solid rgba(229, 239, 241, 0.36);
-  border-radius: 6px;
-  background: #e4ddc3;
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.38);
+  border: 1px solid var(--hud-rim, #666653);
+  border-radius: 4px;
+  background: var(--hud-metal, #29332b);
+  box-shadow: var(--hud-shadow, 0 8px 22px #0006);
   touch-action: none;
   user-select: none;
 }
 
 .voyage-map--fullscreen {
   inset: 0;
+  z-index: 24;
   width: auto;
   height: auto;
   border: 0;
@@ -24,7 +25,10 @@
 
 .voyage-map__surface {
   position: absolute;
-  inset: 0;
+  inset: 36px 5px 5px;
+  overflow: hidden;
+  border: 1px solid #8c8065;
+  background: #d8cab1;
   cursor: grab;
   touch-action: none;
 }
@@ -34,34 +38,69 @@
 }
 
 .voyage-map__surface canvas {
+  display: block;
   width: 100%;
   height: 100%;
+  filter: sepia(0.28) saturate(0.83);
 }
 
 .voyage-map__tools {
   position: absolute;
-  top: 8px;
-  right: 8px;
+  top: 4px;
+  right: 5px;
+  left: 8px;
   z-index: 1;
   display: flex;
-  gap: 6px;
+  align-items: center;
+  gap: 4px;
+}
+
+.voyage-map__title {
+  margin-right: auto;
+  color: var(--hud-ink, #e8e3ce);
+  font: 650 11px/1.2 system-ui, sans-serif;
+  letter-spacing: 0.09em;
+  white-space: nowrap;
 }
 
 .voyage-map__tools button {
   display: grid;
-  width: 30px;
-  height: 30px;
+  width: 27px;
+  height: 27px;
   padding: 0;
   place-items: center;
-  border: 1px solid rgba(238, 244, 241, 0.42);
-  border-radius: 6px;
-  background: rgba(8, 20, 24, 0.68);
-  color: rgba(246, 250, 246, 0.96);
-  font: 18px/1 system-ui, sans-serif;
+  border: 1px solid var(--hud-rim, #666653);
+  border-radius: 3px;
+  background: linear-gradient(#455041, #292f27);
+  color: var(--hud-ink, #e8e3ce);
+  font: 16px/1 system-ui, sans-serif;
   cursor: pointer;
-  backdrop-filter: blur(8px);
 }
 
 .voyage-map__tools button:hover {
-  background: rgba(18, 42, 45, 0.78);
+  border-color: var(--hud-brass, #d1b17c);
+  background: #495343;
+}
+
+@media (max-width: 600px) {
+  .voyage-map:not(.voyage-map--fullscreen) {
+    width: 30vw;
+    height: clamp(114px, 30vw, 180px);
+  }
+
+  .voyage-map__title {
+    font-size: 10px;
+    letter-spacing: 0;
+  }
+
+  .voyage-map__tools button {
+    width: 23px;
+    height: 27px;
+  }
+}
+
+@media (max-height: 520px) and (orientation: landscape) {
+  .voyage-map:not(.voyage-map--fullscreen) {
+    height: clamp(112px, 39vh, 186px);
+  }
 }

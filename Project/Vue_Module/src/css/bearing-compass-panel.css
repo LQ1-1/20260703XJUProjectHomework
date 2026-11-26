@@ -1,28 +1,31 @@
 .bearing-compass-panel {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-  padding: 10px;
-  border-top: 1px solid rgba(148, 192, 212, 0.16);
+  gap: 5px;
+  padding: 5px 0;
 }
 
 .bearing-gauge {
   display: grid;
   justify-items: center;
-  gap: 6px;
+  gap: 7px;
   min-width: 0;
+  padding: 5px 1px 7px;
+  border: 1px solid var(--hud-line, #98987a45);
+  background: #1e2720;
 }
 
 .bearing-dial {
   position: relative;
-  width: clamp(96px, 9.5vw, 120px);
+  width: clamp(65px, 7vw, 93px);
   aspect-ratio: 1;
   overflow: hidden;
   border-radius: 50%;
-  background: rgba(4, 8, 10, 0.72);
+  border: 3px solid #817052;
+  background: #080d09;
   box-shadow:
-    inset 0 0 0 1px rgba(255, 255, 255, 0.18),
-    0 8px 18px rgba(0, 0, 0, 0.34);
+    0 0 0 1px #111a13,
+    0 3px 7px #0008;
 }
 
 .bearing-dial-image,
@@ -36,6 +39,7 @@
   width: 100%;
   height: 100%;
   object-fit: contain;
+  filter: sepia(0.18);
 }
 
 .hull-indicator {
@@ -98,30 +102,32 @@
   align-items: baseline;
   justify-content: center;
   margin: 0;
-  color: #f4fbff;
-  font-size: 13px;
+  color: #e5c994;
+  font: 600 12px/1 var(--hud-mono, monospace);
   font-variant-numeric: tabular-nums;
   line-height: 1;
   white-space: nowrap;
 }
 
 .bearing-readout span {
-  color: rgba(169, 199, 214, 0.72);
+  color: var(--hud-muted, #b4b6a1);
+  font-family: system-ui, sans-serif;
   font-size: 9px;
   letter-spacing: 0.08em;
 }
 
 @media (max-width: 600px) {
   .bearing-compass-panel {
-    gap: 8px;
-    padding: 8px;
+    gap: 4px;
+    padding: 4px 0;
   }
 
   .bearing-dial {
-    width: clamp(76px, 28vw, 96px);
+    width: clamp(50px, 13vw, 70px);
   }
 
   .bearing-readout {
-    font-size: 12px;
+    gap: 3px;
+    font-size: 10px;
   }
 }

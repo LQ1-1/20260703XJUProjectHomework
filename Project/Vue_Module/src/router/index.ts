@@ -48,4 +48,14 @@ const router = createRouter({
   ],
 })
 
+router.beforeEach((to) => {
+  if (['Login', 'Room', 'UboatGame_Online', 'UboatGame_Online_Demo'].includes(String(to.name))) {
+    return {
+      name: 'UboatGame_Offline',
+      query: to.query,
+    }
+  }
+  return true
+})
+
 export default router

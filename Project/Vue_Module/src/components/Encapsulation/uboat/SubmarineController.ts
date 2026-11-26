@@ -24,23 +24,31 @@ import type { CameraController } from '../engine/CameraController.ts'
 import type { CollisionEntitySnapshot, CollisionEvent } from '../modules/hitdetect.ts'
 import { CollisionDecision, CollisionSituationType } from '../modules/hitdetect.ts'
 import { moveTowards } from '../modules/mathUtils.ts'
-import { normalizeSubmarine, tuneSubmarineMaterials, disposeObject } from '../modules/modelUtils.ts'
+import {
+  normalizeObjectToRealDimensions,
+  normalizeSubmarine,
+  tuneSubmarineMaterials,
+  disposeObject,
+  type ModelRealDimensions,
+} from '../modules/modelUtils.ts'
 import { normalizeDegrees, normalizeSignedDegrees, yawToCompassDegrees } from '../modules/navigationMath.ts'
 import { findPropellerMeshes, updatePropellerRotation } from '../modules/propellerAnimation.ts'
 import { PropellerBubbleTrail } from '../modules/propellerBubbleTrail.ts'
 import { MapCode } from '../../../common/map/mapcode.ts'
 import {
-  MAX_DEPTH_SCENE,
   MAX_TURN_RATE,
-  MAX_VERTICAL_SPEED,
   REVERSE_SPEED_RATIO,
   SCENE_TO_METERS,
-  SPEED_TRANSITION_DEPTH,
-  SUBMERGED_MAX_SPEED,
   SURFACE_DEPTH_EPSILON_SCENE,
-  SURFACE_MAX_SPEED,
   METERS_TO_SCENE,
   MODEL_LENGTH_SCENE,
+  MAX_DEPTH_METERS,
+  MAX_VERTICAL_SPEED_METERS,
+  SPEED_TRANSITION_DEPTH_METERS,
+  SURFACE_MAX_SPEED_KMH,
+  SUBMERGED_MAX_SPEED_KMH,
+  TORPEDO_REAL_DIAMETER_METERS,
+  TORPEDO_REAL_LENGTH_METERS,
   SURFACE_MODEL_OFFSET,
   SINK_DEPTH,
 } from '../constant/sceneUnits.ts'
@@ -58,10 +66,11 @@ export const TORPEDO_LATERAL_OFFSET_FROM_THE_CENTERLINE=1
 export const ALARM_BUFF_DURATION_SECONDS = 10
 /** ALARM 下潜速度倍率：仅增强 L 键下潜速度，不影响 K 键上浮速度。 */
 export const ALARM_DIVE_SPEED_MULTIPLIER = 2.15
-/** ALARM 最大俯仰角：buff 期间上浮抬头和下潜低头上限提升到 75 度。 */
-export const ALARM_MAX_PITCH_DEGREES = 75
+const NORMAL_DIVE_SPEED_METERS = 2
+const MAX_OPERATING_PITCH = THREE.MathUtils.degToRad(15)
+const NORMAL_PITCH_RATE = THREE.MathUtils.degToRad(3)
+const EMERGENCY_DIVE_PITCH_RATE = THREE.MathUtils.degToRad(8)
 /** 潜望镜贴近海面但需要保留更远识别距离，单独减弱该模式的雾效。 */
-const PERISCOPE_FOG_DENSITY_MULTIPLIER = 0.35
 
 
 export interface SubmarineOptions {
@@ -87,6 +96,12 @@ export interface SubmarineOptions {
 
   /** 模型管理对象 */
   entityRegistry: GameEntityRegistry
+  /** 场景单位/米；离线 1:1 模式传 1，默认沿用旧比例。 */
+  metersToScene?: number
+  /** 米/场景单位；离线 1:1 模式传 1，默认沿用旧比例。 */
+  sceneToMeters?: number
+  /** 真实尺寸归一化参数；传入后使用非等比真实尺寸，而不是旧最长边缩放。 */
+  realDimensions?: ModelRealDimensions
 }
 
 const PERISCOPE_MOUSE_SENSITIVITY = 0.004
@@ -107,6 +122,7 @@ export class SubmarineController implements Updatable {
   // ---- Three.js 节点 ----
   public readonly root: THREE.Group
   public visual!: THREE.Object3D
+  public readonly surfaceAimAnchor = new THREE.Object3D()
   private propellers: THREE.Object3D[] = []
   private propellerBubbleTrail: PropellerBubbleTrail | undefined
 
@@ -116,6 +132,7 @@ export class SubmarineController implements Updatable {
   // ---- 运动状态 ----
   public heading = 0
   public currentSpeed = 0
+  private holdingSurface = false
   public targetDepth = 0
   public currentDepth = 0
   public verticalSpeed = 0
@@ -129,14 +146,19 @@ export class SubmarineController implements Updatable {
   private input: InputController
   private cameraCtrl: CameraController
   private torpedoModelUrl: string | undefined
+  public readonly metersToScene: number
+  private readonly sceneToMeters: number
+  private readonly usesRealDimensions: boolean
 
   // ---- 内部状态 ----
   private movementDelta = new THREE.Vector3()
-  private readonly maxPitch = THREE.MathUtils.degToRad(60)
-  private readonly alarmMaxPitch = THREE.MathUtils.degToRad(ALARM_MAX_PITCH_DEGREES)
+  private readonly hullForward = new THREE.Vector3()
   private readonly sinkPitch = THREE.MathUtils.degToRad(-60)
+  private readonly bowLocal = new THREE.Vector3()
+  private readonly bowWorld = new THREE.Vector3()
+  private levelingAfterEmergence = false
+  private depthCommandDirection = 0
   private readonly pitchResponseSensitivity = 17
-  private readonly pitchSmoothing = 1.04
   private lastHudUpdateTime = 0
   private surfaceLimitWasActive = false
   private depthLimitWasActive = false
@@ -154,6 +176,8 @@ export class SubmarineController implements Updatable {
   public isDestroyed = false
   public isSink = false //是否已经沉底，沉底后碰撞检测失效
   private isAlarmBuffActive = false
+  private physicsSpeed = 0
+  private isPhysicsControlled = false
 
   // ---- HUD 回调（由 Vue 组件注入） ----
   onHudUpdate?: (data: {
@@ -208,12 +232,34 @@ export class SubmarineController implements Updatable {
     const loader = new GLTFLoader()
     const gltf = await loader.loadAsync(options.modelUrl)
     const visual = gltf.scene
-    normalizeSubmarine(visual, MODEL_LENGTH_SCENE, SURFACE_MODEL_OFFSET)
+    if (options.realDimensions) {
+      normalizeObjectToRealDimensions(visual, options.realDimensions)
+    } else {
+      normalizeSubmarine(visual, MODEL_LENGTH_SCENE, SURFACE_MODEL_OFFSET)
+    }
     tuneSubmarineMaterials(visual)
 
     // 读取归一化后的模型尺寸
-    const bbox = new THREE.Box3().setFromObject(visual)
+    const bbox = new THREE.Box3().setFromObject(visual, true)
     const modelSize = bbox.getSize(new THREE.Vector3())
+    const topCenter = bbox.getCenter(new THREE.Vector3()).setY(bbox.max.y)
+    visual.worldToLocal(topCenter)
+
+    // Find an actual point on the foredeck; the sail is much taller than the bow.
+    const foredeck = new THREE.Vector3(bbox.max.x, bbox.min.y, (bbox.min.z + bbox.max.z) * 0.5)
+    const vertex = new THREE.Vector3()
+    visual.traverse(child => {
+      if (!(child instanceof THREE.Mesh)) return
+      const positions = child.geometry.getAttribute('position')
+      if (!positions) return
+      for (let i = 0; i < positions.count; i++) {
+        vertex.fromBufferAttribute(positions, i).applyMatrix4(child.matrixWorld)
+        if (vertex.x >= bbox.max.x - modelSize.x * 0.08 && vertex.y >= foredeck.y) {
+          foredeck.copy(vertex)
+        }
+      }
+    })
+    visual.worldToLocal(foredeck)
 
     // 4. 创建根节点
     const root = new THREE.Group()
@@ -237,6 +283,9 @@ export class SubmarineController implements Updatable {
 
       options.entityRegistry
     )
+    controller.bowLocal.copy(foredeck)
+    controller.surfaceAimAnchor.position.copy(topCenter)
+    visual.add(controller.surfaceAimAnchor)
     controller.propellers = findPropellerMeshes(visual, {
       names: ['Material2.010'],
       axis: 'x',
@@ -295,6 +344,9 @@ export class SubmarineController implements Updatable {
     this.modelLength = modelLength
     this.modelHeight = modelHeight
     this.torpedoModelUrl = options.torpedoModelUrl
+    this.metersToScene = options.metersToScene ?? METERS_TO_SCENE
+    this.sceneToMeters = options.sceneToMeters ?? SCENE_TO_METERS
+    this.usesRealDimensions = Boolean(options.realDimensions)
 
     this.entityRegistry = entityRegistry
 
@@ -302,7 +354,8 @@ export class SubmarineController implements Updatable {
     this.heading = root.rotation.y
 
     // 初始深度
-    const initialDepthScene = options.initialDepthMeters * METERS_TO_SCENE
+    const initialDepthScene = options.initialDepthMeters * this.metersToScene
+    this.holdingSurface = initialDepthScene === 0
     this.targetDepth = initialDepthScene
     this.currentDepth = initialDepthScene
   }
@@ -310,11 +363,11 @@ export class SubmarineController implements Updatable {
   // ==================== 计算属性 ====================
 
   get depthMeters(): number {
-    return this.currentDepth * SCENE_TO_METERS
+    return this.currentDepth * this.sceneToMeters
   }
 
   get speedKmh(): number {
-    return this.currentSpeed * SCENE_TO_METERS * 3.6
+    return (this.isPhysicsControlled ? this.physicsSpeed : this.currentSpeed) * this.sceneToMeters * 3.6
   }
 
   get speedKnots(): number {
@@ -339,7 +392,7 @@ export class SubmarineController implements Updatable {
   }
 
   isAtSurface(): boolean {
-    return this.currentDepth <= SURFACE_DEPTH_EPSILON_SCENE
+    return this.targetDepth === 0 && (this.holdingSurface || this.currentDepth <= SURFACE_DEPTH_EPSILON_SCENE)
   }
 
   isAtPeriscopeDepth(): boolean {
@@ -359,6 +412,38 @@ export class SubmarineController implements Updatable {
     this.isAlarmBuffActive = false
   }
 
+  enablePhysicsControl(): void {
+    this.isPhysicsControlled = true
+  }
+
+  get maxPhysicsVerticalSpeed(): number {
+    return this.verticalSpeedLimit(this.targetDepth > this.currentDepth)
+  }
+
+  private verticalSpeedLimit(descending: boolean): number {
+    if (!descending) return MAX_VERTICAL_SPEED_METERS * this.metersToScene
+    const diveSpeed = this.isAlarmBuffActive
+      ? MAX_VERTICAL_SPEED_METERS * ALARM_DIVE_SPEED_MULTIPLIER
+      : NORMAL_DIVE_SPEED_METERS
+    return diveSpeed * this.metersToScene
+  }
+
+  syncPhysicsMotion(speed: number, depth: number): void {
+    this.physicsSpeed = speed
+    // Once surfaced, wave heave can change measured depth without a dive order.
+    this.holdingSurface = this.targetDepth === 0 && (this.holdingSurface || depth < 0.7)
+    this.currentDepth = this.targetDepth === 0 && depth < 0.7 ? 0 : depth
+    // Reserve room for wave pitch already applied to the root this physics step.
+    const bowY = this.hullForward.set(1, 0, 0).applyQuaternion(this.root.quaternion).y
+    const rootPitch = Math.asin(THREE.MathUtils.clamp(bowY, -1, 1))
+    const trimLimit = Math.max(0, MAX_OPERATING_PITCH - Math.abs(rootPitch))
+    this.visual.rotation.z = THREE.MathUtils.clamp(this.visual.rotation.z, -trimLimit, trimLimit)
+    // Physics writes the final hull pose after the player update, before rendering.
+    if (this.isPlayerControlled && this.cameraCtrl.aimingMode === 'surfaceAim') {
+      this.cameraCtrl.aimViewController.updateCamera(this.engine.camera, this)
+    }
+  }
+
   // ==================== 每帧更新（由 GameEngine 调用） ====================
 
   update(delta: number, time: number): void {
@@ -366,14 +451,8 @@ export class SubmarineController implements Updatable {
       this.updateSinking(delta)
 
       if (this.isPlayerControlled) {
-        this.cameraCtrl.update(this)
+        this.cameraCtrl.update(this, delta)
         this.engine.updateSunAndLight(this.root.position)
-        this.engine.updateUnderwaterAppearance(
-          this.currentDepth,
-          this.depthMeters,
-          this.underwaterAppearanceOptions(),
-        )
-
         if (time - this.lastHudUpdateTime >= 100) {
           this.lastHudUpdateTime = time
           this.emitHudUpdate()
@@ -426,17 +505,10 @@ export class SubmarineController implements Updatable {
     this.updateSubmarineHeight(delta)
 
     // 更新相机
-    this.cameraCtrl.update(this)
+    this.cameraCtrl.update(this, delta)
 
     // 更新太阳和灯光
     this.engine.updateSunAndLight(this.root.position)
-
-    // 水下视觉效果
-    this.engine.updateUnderwaterAppearance(
-      this.currentDepth,
-      this.depthMeters,
-      this.underwaterAppearanceOptions(),
-    )
 
     // HUD 更新（限制 100ms 一次）
     if (time - this.lastHudUpdateTime >= 100) {
@@ -476,41 +548,48 @@ export class SubmarineController implements Updatable {
       : (isDiveKeyPressed ? 1 : 0) -
       (isSurfaceKeyPressed ? 1 : 0)
 
+    this.depthCommandDirection = 0
     if (diveInput !== 0) {
-      const verticalSpeed =
-        diveInput > 0 && this.isAlarmBuffActive
-          ? MAX_VERTICAL_SPEED * ALARM_DIVE_SPEED_MULTIPLIER
-          : MAX_VERTICAL_SPEED
+      const previousTarget = this.targetDepth
+      const maxDepthScene = MAX_DEPTH_METERS * this.metersToScene
+      const verticalSpeed = this.verticalSpeedLimit(diveInput > 0)
       this.targetDepth = THREE.MathUtils.clamp(
         this.targetDepth + diveInput * verticalSpeed * delta,
         0,
-        MAX_DEPTH_SCENE,
+        maxDepthScene,
       )
+      this.depthCommandDirection = Math.sign(this.targetDepth - previousTarget)
     }
 
+    if (this.targetDepth > 0) this.holdingSurface = false
+
     // 水面/深度限制提示
-    const atSurfaceLimit = this.input.pressedKeys.has('KeyK') && this.targetDepth <= 0
+    const atSurfaceLimit =
+      this.input.pressedKeys.has('KeyK') &&
+      this.targetDepth <= 0 &&
+      (!this.isPhysicsControlled || this.isAtSurface())
     if (atSurfaceLimit && !this.surfaceLimitWasActive) {
       this.onLimitNotice?.('已到达水面')
     }
     this.surfaceLimitWasActive = atSurfaceLimit
 
-    const atDepthLimit = this.input.pressedKeys.has('KeyL') && this.targetDepth >= MAX_DEPTH_SCENE
+    const atDepthLimit =
+      this.input.pressedKeys.has('KeyL') &&
+      this.targetDepth >= MAX_DEPTH_METERS * this.metersToScene &&
+      (!this.isPhysicsControlled || this.depthMeters >= MAX_DEPTH_METERS - 0.7)
     if (atDepthLimit && !this.depthLimitWasActive) {
       this.onLimitNotice?.('已到达最大潜深 280 m')
     }
     this.depthLimitWasActive = atDepthLimit
 
+    if (this.isPhysicsControlled) return
+
     // 平滑垂直运动
     const difference = this.targetDepth - this.currentDepth
-    const maxVerticalSpeed =
-      difference > 0 && this.isAlarmBuffActive
-        ? MAX_VERTICAL_SPEED * ALARM_DIVE_SPEED_MULTIPLIER
-        : MAX_VERTICAL_SPEED
     const desiredVerticalSpeed = THREE.MathUtils.clamp(
       difference * 2,
-      -MAX_VERTICAL_SPEED,
-      maxVerticalSpeed,
+      -this.verticalSpeedLimit(false),
+      this.verticalSpeedLimit(true),
     )
     this.verticalSpeed = THREE.MathUtils.damp(this.verticalSpeed, desiredVerticalSpeed, 3, delta)
 
@@ -519,20 +598,16 @@ export class SubmarineController implements Updatable {
       this.currentDepth = this.targetDepth
       this.verticalSpeed = 0
     } else {
-      this.currentDepth = THREE.MathUtils.clamp(nextDepth, 0, MAX_DEPTH_SCENE)
+      this.currentDepth = THREE.MathUtils.clamp(nextDepth, 0, MAX_DEPTH_METERS * this.metersToScene)
     }
   }
 
-  private underwaterAppearanceOptions() {
-    return {
-      fogDensityMultiplier:
-        this.cameraCtrl.aimingMode === 'periscope' ? PERISCOPE_FOG_DENSITY_MULTIPLIER : 1,
-    }
-  }
 
   // ==================== 水平移动 ====================
 
   updateHorizontalMovement(delta: number): void {
+    const previousPosition = this.root.position.clone()
+    const previousQuaternion = this.root.quaternion.clone()
     const maxForwardSpeed = this.currentForwardSpeedLimit()
 
     // ---- 速度指令 ----
@@ -643,7 +718,11 @@ export class SubmarineController implements Updatable {
       -Math.sin(this.heading) * this.currentSpeed * delta,
     )
     this.root.position.add(this.movementDelta)
-    updatePropellerRotation(this.propellers, this.currentSpeed, delta, {
+    if (this.isPhysicsControlled) {
+      this.root.position.copy(previousPosition)
+      this.root.quaternion.copy(previousQuaternion)
+    }
+    updatePropellerRotation(this.propellers, this.isPhysicsControlled ? this.physicsSpeed : this.currentSpeed, delta, {
       axis: 'x',
       spinMultiplier: 36,
       directionMultiplier: 1,
@@ -653,6 +732,7 @@ export class SubmarineController implements Updatable {
   // ==================== 高度 ====================
 
   private updateSubmarineHeight(delta: number): void {
+    if (this.isPhysicsControlled) return
     const isAtSurface = this.currentDepth < 0.02
     const targetY = isAtSurface ? this._sampledWaterHeight : -this.currentDepth
     const followStrength = 1 - Math.exp(-delta * (isAtSurface ? 2.8 : 4))
@@ -667,21 +747,35 @@ export class SubmarineController implements Updatable {
 
   private updateSubmarinePitch(delta: number): void {
     if (!this.visual) return
-    const pitchRange = this.pitchResponseSensitivity * METERS_TO_SCENE
+    const pitchRange = this.pitchResponseSensitivity * this.metersToScene
+    // Begin trimming as soon as the depth order moves, before appreciable heave.
+    // A passing wave at the surface should contribute only the hull’s wave attitude.
+    const depthError = this.isAtSurface() ? 0 : this.targetDepth - this.currentDepth
     const pitchIntent = THREE.MathUtils.clamp(
-      (this.targetDepth - this.currentDepth) / pitchRange,
+      depthError / pitchRange + this.depthCommandDirection * 0.10,
       -1,
       1,
     )
-    const maxPitch = this.isAlarmBuffActive ? this.alarmMaxPitch : this.maxPitch
-    const waveFactor = this.surfaceAttitudeFactor()
-    const targetPitch = -pitchIntent * maxPitch + this.wavePitch * waveFactor
-    this.visual.rotation.z = THREE.MathUtils.damp(
-      this.visual.rotation.z,
-      targetPitch,
-      this.pitchSmoothing,
-      delta,
+    if (depthError > 0 || this.depthCommandDirection > 0 || this.isAtSurface()) {
+      this.levelingAfterEmergence = false
+    } else if (pitchIntent < 0 && !this.levelingAfterEmergence) {
+      this.visual.localToWorld(this.bowWorld.copy(this.bowLocal))
+      this.levelingAfterEmergence = this.bowWorld.y >= this.engine.surfaceHeightAt(this.bowWorld.x, this.bowWorld.z)
+    }
+    // Keep easing out the ascent trim even if the next crest washes over the bow.
+    const trimIntent = this.levelingAfterEmergence ? Math.max(0, pitchIntent) : pitchIntent
+    // The physics root already carries wave pitch and roll.
+    const waveFactor = this.isPhysicsControlled ? 0 : this.surfaceAttitudeFactor()
+    const targetPitch = THREE.MathUtils.clamp(
+      -trimIntent * MAX_OPERATING_PITCH + this.wavePitch * waveFactor,
+      -MAX_OPERATING_PITCH,
+      MAX_OPERATING_PITCH,
     )
+    const emergencyDive = this.isAlarmBuffActive && depthError > 0 && this.depthCommandDirection >= 0
+    const rate = emergencyDive ? EMERGENCY_DIVE_PITCH_RATE : NORMAL_PITCH_RATE
+    const currentPitch = this.visual.rotation.z
+    const easedPitch = THREE.MathUtils.damp(currentPitch, targetPitch, emergencyDive ? 1.2 : 0.55, delta)
+    this.visual.rotation.z = moveTowards(currentPitch, easedPitch, rate * delta)
     this.visual.rotation.x = THREE.MathUtils.damp(
       this.visual.rotation.x,
       this.waveRoll * waveFactor,
@@ -707,7 +801,7 @@ export class SubmarineController implements Updatable {
   }
 
   private surfaceAttitudeFactor(): number {
-    const depthMeters = this.currentDepth * SCENE_TO_METERS
+    const depthMeters = this.currentDepth * this.sceneToMeters
     if (depthMeters <= 1) return 1
     if (depthMeters >= 5) return 0
     return 1 - THREE.MathUtils.smoothstep(depthMeters, 1, 5)
@@ -717,6 +811,7 @@ export class SubmarineController implements Updatable {
     if (this.isSink) return
 
     this.currentSpeed = 0
+    this.physicsSpeed = 0
     this.verticalSpeed = 0
     this.targetDepth = SINK_DEPTH
     this.currentDepth = Math.min(SINK_DEPTH, Math.max(this.currentDepth, -this.root.position.y))
@@ -749,8 +844,11 @@ export class SubmarineController implements Updatable {
   // ==================== 速度限制 ====================
 
   private currentForwardSpeedLimit(): number {
-    const depthBlend = THREE.MathUtils.smoothstep(this.currentDepth, 0, SPEED_TRANSITION_DEPTH)
-    return THREE.MathUtils.lerp(SURFACE_MAX_SPEED, SUBMERGED_MAX_SPEED, depthBlend)
+    const speedTransitionDepth = SPEED_TRANSITION_DEPTH_METERS * this.metersToScene
+    const depthBlend = THREE.MathUtils.smoothstep(this.currentDepth, 0, speedTransitionDepth)
+    const surfaceMaxSpeed = (SURFACE_MAX_SPEED_KMH * 1000 * this.metersToScene) / 3600
+    const submergedMaxSpeed = (SUBMERGED_MAX_SPEED_KMH * 1000 * this.metersToScene) / 3600
+    return THREE.MathUtils.lerp(surfaceMaxSpeed, submergedMaxSpeed, depthBlend)
   }
 
   // ==================== HUD ====================
@@ -778,7 +876,7 @@ export class SubmarineController implements Updatable {
               : '水下',
       worldX: this.root.position.x,
       worldZ: this.root.position.z,
-      isSubmerged: this.depthMeters > 0,
+      isSubmerged: !this.isAtSurface() && this.depthMeters > 0,
       commandedSpeedFraction: this.commandedSpeedFraction,
       torpedorCount: this.torpedorCount,
     })
@@ -814,8 +912,17 @@ export class SubmarineController implements Updatable {
       torpedoType: plan.torpedoType,
       initialPosition,
       heading: THREE.MathUtils.degToRad(90 - plan.headingDegrees),
-      initialDepth: this.currentDepth + 3.5 * METERS_TO_SCENE,
-      finalDepth: plan.finalDepthMeters * METERS_TO_SCENE,
+      initialDepth: this.currentDepth + 3.5 * this.metersToScene,
+      finalDepth: plan.finalDepthMeters * this.metersToScene,
+      metersToScene: this.metersToScene,
+      sceneToMeters: this.sceneToMeters,
+      realDimensions: this.usesRealDimensions
+        ? {
+            length: TORPEDO_REAL_LENGTH_METERS * this.metersToScene,
+            width: TORPEDO_REAL_DIAMETER_METERS * this.metersToScene,
+            height: TORPEDO_REAL_DIAMETER_METERS * this.metersToScene,
+          }
+        : undefined,
       modelUrl: this.torpedoModelUrl,
       entityRegistry: this.entityRegistry,
     })

@@ -8,17 +8,16 @@
  */
 import * as THREE from 'three'
 import type { Updatable } from '../engine/GameEngine'
-import type { OceanSurfaceSample } from './OceanSimulation'
+import type { OceanSurfaceSample, OceanWindState } from './OceanSimulation'
 import { ReferenceFftOceanSimulation } from './ReferenceFftOceanSimulation'
 
 export interface OceanOptions {
   oceanSize: number
   wavePatchSize?: number
+  waveHeightScale?: number
   oceanSegments: number
   sunDirection: THREE.Vector3
   renderer?: THREE.WebGLRenderer
-  scene?: THREE.Scene
-  camera?: THREE.PerspectiveCamera
 }
 
 export class OceanController implements Updatable {
@@ -31,21 +30,15 @@ export class OceanController implements Updatable {
   }
   private followTarget: THREE.Vector3 | undefined
   private readonly simulation: ReferenceFftOceanSimulation
-  private readonly scene: THREE.Scene | undefined
-  private readonly camera: THREE.PerspectiveCamera | undefined
 
   constructor(options: OceanOptions) {
-    this.scene = options.scene
-    this.camera = options.camera
     this.simulation = new ReferenceFftOceanSimulation({
       size: options.oceanSize,
       wavePatchSize: options.wavePatchSize ?? 450,
-      resolution: options.oceanSegments,
+      resolution: 128,
       windSpeed: 11,
-      fetch: 80_000,
       windDirection: new THREE.Vector2(Math.sin(THREE.MathUtils.degToRad(20)), 1).normalize(),
-      gamma: 1.7,
-      heightScale: 1,
+      heightScale: options.waveHeightScale ?? 0.24,
       choppiness: 3.6,
       sampleHz: 30,
       renderer: options.renderer,
@@ -58,6 +51,14 @@ export class OceanController implements Updatable {
       options.oceanSegments,
     )
     geometry.rotateX(-Math.PI / 2)
+    // Concentrate vertices around the fleet while retaining the distant horizon.
+    const positions = geometry.attributes.position!
+    const radius = options.oceanSize * 0.5
+    const spread = (value: number) => value * (0.10 + 0.90 * Math.abs(value / radius) ** 1.35)
+    for (let i = 0; i < positions.count; i += 1) {
+      positions.setX(i, spread(positions.getX(i)))
+      positions.setZ(i, spread(positions.getZ(i)))
+    }
     this.mesh = new THREE.Mesh(geometry, this.simulation.material)
     this.mesh.name = 'ReferenceFftOcean'
     this.mesh.frustumCulled = false
@@ -86,24 +87,37 @@ export class OceanController implements Updatable {
     return this.fallbackSample
   }
 
-  update(delta: number): void {
-    const didUpdate = this.simulation.update(delta)
-    if (this.scene && this.camera) {
-      this.simulation.renderReflection(this.scene, this.camera, this.mesh)
+  setWind(direction: THREE.Vector2, speed: number, transitionSeconds?: number): void {
+    this.simulation.setWind?.(direction, speed, transitionSeconds)
+  }
+
+  getWindState(): OceanWindState {
+    return this.simulation.getWindState?.() ?? {
+      direction: new THREE.Vector2(0, 1),
+      speed: 0,
+      directionDegrees: 0,
+      transitionProgress: 1,
     }
+  }
+
+  update(delta: number): void {
+    this.simulation.update(delta)
     if (this.followTarget) {
-      const sample = this.simulation.sampleSurfaceAt(this.followTarget.x, this.followTarget.z)
-      this._sampledWaterHeight = sample.height
+      this._sampledWaterHeight = this.simulation.sampleSurfaceAt(this.followTarget.x, this.followTarget.z).height
       this.mesh.position.x = this.followTarget.x
       this.mesh.position.z = this.followTarget.z
-      if (didUpdate) {
-        this.simulation.applyToGeometry(
-          this.mesh.geometry,
-          this.followTarget.x,
-          this.followTarget.z,
-        )
-      }
     }
+
+  }
+
+  renderWaterViews(
+    scene: THREE.Scene,
+    camera: THREE.PerspectiveCamera,
+    depthMeters: number,
+    metersPerUnit: number,
+    underwaterColor: THREE.Color,
+  ): void {
+    this.simulation.renderWaterViews(scene, camera, this.mesh, depthMeters, metersPerUnit, underwaterColor)
   }
 
   updateVisualState(options: Parameters<ReferenceFftOceanSimulation['updateVisualState']>[0]): void {

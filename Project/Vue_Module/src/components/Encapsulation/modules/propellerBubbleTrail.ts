@@ -6,6 +6,10 @@ export interface PropellerBubbleTrailOptions {
   getSpeed: () => number
   maxBubbles?: number
   emitRate?: number
+  lifetime?: readonly [number, number]
+  size?: number
+  opacity?: number
+  denseWake?: boolean
   minSpeed?: number
 }
 
@@ -27,6 +31,11 @@ export class PropellerBubbleTrail implements Updatable {
   private readonly forward = new THREE.Vector3()
   private readonly right = new THREE.Vector3()
   private readonly up = new THREE.Vector3()
+  private readonly spread: number
+  private readonly lifetime: readonly [number, number]
+  private readonly previousSourcePosition = new THREE.Vector3()
+  private readonly currentSourcePosition = new THREE.Vector3()
+  private hasPreviousPosition = false
   private emitAccumulator = 0
   private nextBubbleIndex = 0
   private disposed = false
@@ -39,6 +48,8 @@ export class PropellerBubbleTrail implements Updatable {
     this.getSpeed = options.getSpeed
     this.maxBubbles = options.maxBubbles ?? 220
     this.emitRate = options.emitRate ?? 36
+    this.lifetime = options.lifetime ?? [0.25, 0.55]
+    this.spread = options.denseWake ? 3.5 : 1
     this.minSpeed = options.minSpeed ?? 0.0001
 
     this.positions = new Float32Array(this.maxBubbles * 3)
@@ -56,14 +67,15 @@ export class PropellerBubbleTrail implements Updatable {
     geometry.setAttribute('position', new THREE.BufferAttribute(this.positions, 3))
 
     const material = new THREE.PointsMaterial({
-      color: 0xdaf8ff,
-      size: 0.17,
+      color: options.denseWake ? 0xffffff : 0xdaf8ff,
+      size: options.size ?? 0.17,
       transparent: true,
-      opacity: 0.62,
-      depthWrite: false,
+      opacity: options.opacity ?? 0.62,
+      // The ocean reads transmission depth to show submerged objects from above.
+      depthWrite: options.denseWake ?? false,
       sizeAttenuation: true,
-      map: PropellerBubbleTrail.createBubbleTexture(),
-      alphaTest: 0.08,
+      map: PropellerBubbleTrail.createBubbleTexture(options.denseWake ?? false),
+      alphaTest: options.denseWake ? 0.26 : 0.08,
     })
 
     this.bubbles = new THREE.Points(geometry, material)
@@ -93,13 +105,33 @@ export class PropellerBubbleTrail implements Updatable {
   private emitBubbles(delta: number): void {
     const speed = this.getSpeed()
     const absSpeed = Math.abs(speed)
-    if (absSpeed < this.minSpeed || this.sources.length === 0) return
+    if (absSpeed < this.minSpeed || this.sources.length === 0) {
+      this.hasPreviousPosition = false
+      return
+    }
+    const singleSource = this.sources.length === 1 ? this.sources[0] : undefined
+    if (singleSource) {
+      singleSource.getWorldPosition(this.currentSourcePosition)
+      if (!this.hasPreviousPosition) this.previousSourcePosition.copy(this.currentSourcePosition)
+    }
 
-    this.emitAccumulator += delta * this.emitRate * THREE.MathUtils.clamp(absSpeed / 2.4, 0.2, 1.4)
+    const emission = delta * this.emitRate * THREE.MathUtils.clamp(absSpeed / 2.4, 0.2, 1.4)
+    this.emitAccumulator += emission
     while (this.emitAccumulator >= 1) {
       this.emitAccumulator -= 1
       const source = this.sources[this.nextBubbleIndex % this.sources.length]
-      if (source) this.emitBubble(source, speed)
+      if (!source) continue
+      if (singleSource) {
+        this.sourceWorldPosition.lerpVectors(this.previousSourcePosition, this.currentSourcePosition,
+          1 - this.emitAccumulator / emission)
+      } else {
+        source.getWorldPosition(this.sourceWorldPosition)
+      }
+      this.emitBubble(source, speed)
+    }
+    if (singleSource) {
+      this.previousSourcePosition.copy(this.currentSourcePosition)
+      this.hasPreviousPosition = true
     }
   }
 
@@ -107,7 +139,6 @@ export class PropellerBubbleTrail implements Updatable {
     const index = this.nextBubbleIndex
     this.nextBubbleIndex = (this.nextBubbleIndex + 1) % this.maxBubbles
 
-    source.getWorldPosition(this.sourceWorldPosition)
     source.getWorldQuaternion(this.sourceWorldQuaternion)
     this.forward.set(1, 0, 0).applyQuaternion(this.sourceWorldQuaternion).normalize()
     this.right.set(0, 1, 0).applyQuaternion(this.sourceWorldQuaternion).normalize()
@@ -115,23 +146,23 @@ export class PropellerBubbleTrail implements Updatable {
 
     const speedSign = Math.sign(speed) || 1
     const backwash = this.forward.clone().multiplyScalar(-speedSign * THREE.MathUtils.randFloat(0.04, 0.12))
-    const sideJitter = this.right.clone().multiplyScalar(THREE.MathUtils.randFloatSpread(0.09))
-    const verticalJitter = this.up.clone().multiplyScalar(THREE.MathUtils.randFloatSpread(0.07))
+    const sideJitter = this.right.clone().multiplyScalar(THREE.MathUtils.randFloatSpread(0.09 * this.spread))
+    const verticalJitter = this.up.clone().multiplyScalar(THREE.MathUtils.randFloatSpread(0.07 * this.spread))
     const worldPosition = this.sourceWorldPosition.clone().add(backwash).add(sideJitter).add(verticalJitter)
 
     this.positions[index * 3] = worldPosition.x
     this.positions[index * 3 + 1] = worldPosition.y
     this.positions[index * 3 + 2] = worldPosition.z
     this.ages[index] = 0
-    this.lifetimes[index] = THREE.MathUtils.randFloat(0.25, 0.55)
+    this.lifetimes[index] = THREE.MathUtils.randFloat(...this.lifetime)
 
     const velocity = this.velocities[index]
     if (!velocity) return
     velocity
       .copy(backwash)
       .multiplyScalar(THREE.MathUtils.randFloat(0.35, 0.8))
-      .add(new THREE.Vector3(0, THREE.MathUtils.randFloat(0.025, 0.075), 0))
-      .add(new THREE.Vector3(THREE.MathUtils.randFloatSpread(0.035), 0, THREE.MathUtils.randFloatSpread(0.035)))
+      .add(new THREE.Vector3(0, this.spread * THREE.MathUtils.randFloat(0.025, 0.075), 0))
+      .add(new THREE.Vector3(THREE.MathUtils.randFloatSpread(0.035 * this.spread), 0, THREE.MathUtils.randFloatSpread(0.035 * this.spread)))
 
     this.bubbles.geometry.attributes.position!.needsUpdate = true
   }
@@ -162,7 +193,7 @@ export class PropellerBubbleTrail implements Updatable {
     this.bubbles.geometry.attributes.position!.needsUpdate = true
   }
 
-  private static createBubbleTexture(): THREE.CanvasTexture {
+  private static createBubbleTexture(denseWake: boolean): THREE.CanvasTexture {
     const canvas = document.createElement('canvas')
     canvas.width = 48
     canvas.height = 48
@@ -170,8 +201,8 @@ export class PropellerBubbleTrail implements Updatable {
     if (context) {
       const gradient = context.createRadialGradient(18, 16, 3, 24, 24, 22)
       gradient.addColorStop(0, 'rgba(255,255,255,0.95)')
-      gradient.addColorStop(0.36, 'rgba(218,248,255,0.48)')
-      gradient.addColorStop(0.72, 'rgba(155,225,240,0.2)')
+      gradient.addColorStop(0.36, denseWake ? 'rgba(250,255,255,0.93)' : 'rgba(218,248,255,0.48)')
+      gradient.addColorStop(0.72, denseWake ? 'rgba(222,245,250,0.62)' : 'rgba(155,225,240,0.2)')
       gradient.addColorStop(1, 'rgba(155,225,240,0)')
       context.fillStyle = gradient
       context.beginPath()

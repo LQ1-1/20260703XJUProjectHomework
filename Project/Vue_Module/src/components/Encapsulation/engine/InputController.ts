@@ -45,6 +45,7 @@ export class InputController {
 
     this.onKeyDown = (event: KeyboardEvent) => {
       if (!CONTROL_CODES.has(event.code) || this.isEditableTarget(event.target)) return
+      if (event.code === 'Space' && event.target instanceof HTMLElement && event.target.closest('button')) return
       event.preventDefault()
       const wasPressed = this.pressedKeys.has(event.code)
       this.pressedKeys.add(event.code)
@@ -55,9 +56,7 @@ export class InputController {
     window.addEventListener('keydown', this.onKeyDown)
 
     this.onKeyUp = (event: KeyboardEvent) => {
-      if (!CONTROL_CODES.has(event.code)) return
-      event.preventDefault()
-      this.pressedKeys.delete(event.code)
+      if (this.pressedKeys.delete(event.code)) event.preventDefault()
     }
     window.addEventListener('keyup', this.onKeyUp)
 

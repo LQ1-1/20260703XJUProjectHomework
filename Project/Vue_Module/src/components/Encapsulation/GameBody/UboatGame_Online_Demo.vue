@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 
+import PeriscopeDroplets from '../aimingsight/PeriscopeDroplets.vue'
 import { GameEngine } from '../engine/GameEngine.ts'
 import { InputController } from '../engine/InputController.ts'
 import { CameraController } from '../engine/CameraController.ts'
@@ -80,14 +81,13 @@ const alarmAudioUrl = ''
 
 
 // -------------------- 海洋配置 --------------------
-const OCEAN_SIZE = 1200
+const OCEAN_SIZE = 2800
 const OCEAN_SEGMENTS = 256
 const SUN_OFFSET = new THREE.Vector3(-180, 115, -220)
 const SUN_DIRECTION = SUN_OFFSET.clone().normalize()
 
 const SURFACE_DEPTH_EPSILON_SCENE = 0.02
 const SCENE_TO_METERS = 77 / 22 // MODEL_LENGTH_METERS / MODEL_LENGTH_SCENE
-const UNDERWATER_UI_DEPTH_METERS = 11 //控制UnderWaterStatusPanel显示的深度指标, 潜深超过这个值后显示UnderWaterStatusPanel界面
 const FALLBACK_U_BOAT_SPAWN = {
   location: { x: 900, z: 450 },
   headingDegrees: 180,
@@ -139,16 +139,6 @@ const isSubmerged = computed(() => depthMeters.value > 0)
 
 let countFButtonDown = 0
 
-// 始终显示 Panel；深水时最大化，其余场景左下角精简显示
-const underwaterStatusMode = computed<'full' | 'compact'>(() =>
-  depthMeters.value > UNDERWATER_UI_DEPTH_METERS && !isAimingViewActive.value ? 'full' : 'compact',
-)
-
-const showUnderwaterStatus = computed(() => true)
-
-const showUnderwaterScreen = computed(
-  () => depthMeters.value > UNDERWATER_UI_DEPTH_METERS && !isAimingViewActive.value,
-)
 const finalGameResult = computed(() => gameResult.value && gameResult.value.state !== 'playing' ? gameResult.value : null)
 
 // -------------------- 非响应式引用 --------------------
@@ -896,7 +886,7 @@ onMounted(async () => {
 
   // 1. 创建引擎
   try {
-    engine = new GameEngine({ container })
+    engine = new GameEngine({ container, metersPerUnit: SCENE_TO_METERS })
   } catch (error) {
     console.error('Failed to create WebGL renderer:', error)
     loadingError.value = '浏览器无法创建 WebGL 画面，请检查硬件加速设置。'
@@ -916,10 +906,9 @@ onMounted(async () => {
     oceanSegments: OCEAN_SEGMENTS,
     sunDirection: SUN_DIRECTION,
     renderer: engine.renderer,
-    scene: engine.scene,
-    camera: engine.camera,
   })
   engine.scene.add(ocean.mesh)
+  engine.setOcean(ocean)
   engine.addUpdatable(ocean)
   weather = new OceanWeatherController(engine, ocean)
   engine.addUpdatable(weather)
@@ -1127,11 +1116,8 @@ onBeforeUnmount(() => {
       </el-button>
     </div>
 
-    <!-- 深水渐变遮罩 -->
-    <div v-if="isLoaded && showUnderwaterScreen" class="underwater-screen" aria-hidden="true"></div>
-
     <!-- HUD 面板 -->
-    <UnderwaterStatusPanel ref="statusPanelRef" v-if="isLoaded && showUnderwaterStatus" :mode="underwaterStatusMode"
+    <UnderwaterStatusPanel ref="statusPanelRef" v-if="isLoaded" :force-compact="isAimingViewActive"
       :depth-meters="depthMeters" :speed-knots="speedKnots" :heading-degrees="headingDegrees"
       :periscope-relative-bearing-degrees="periscopeRelativeBearingDegrees" :navigation-state="navigationState"
       :submarine-world-x="submarineWorldX" :submarine-world-z="submarineWorldZ"
@@ -1153,6 +1139,7 @@ onBeforeUnmount(() => {
       @pointerdown="cameraCtrl?.handlePointerDown($event)" @pointermove="cameraCtrl?.handlePointerMove($event)"
       @pointerup="cameraCtrl?.handlePointerUp($event)" @pointercancel="cameraCtrl?.handlePointerUp($event)"
       @pointerleave="cameraCtrl?.handlePointerUp($event)">
+      <PeriscopeDroplets v-if="engine && navigationState === '潜望镜视角'" :engine="engine" />
       <img :src="periscopeSightUrl" alt="" aria-hidden="true" draggable="false" />
     </div>
 

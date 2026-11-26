@@ -114,7 +114,7 @@ export class AOBComputer {
 export class RangeComputer {
     public MilReading: number;
     public TargetRealHight: number;
-    public RangeFactor: number = 139.518
+    public RangeFactor: number = 488.313
 
     constructor(MilReading: number, TargetRealHight: number) {
         this.MilReading = MilReading;
@@ -176,7 +176,6 @@ AOB为正说明潜艇在目标的右舷，鱼雷航向=目标绝对方位+提前
 
 
 */
-
 
 
 

@@ -6,6 +6,16 @@ export const MODEL_LENGTH_SCENE = 22
 
 export const MODEL_LENGTH_METERS = 77
 
+export const UBOAT_REAL_LENGTH_METERS = 77
+
+export const UBOAT_REAL_WIDTH_METERS = 6.38
+
+export const UBOAT_REAL_HEIGHT_METERS = 9.70
+
+export const UBOAT_REAL_DRAFT_METERS = 5.01
+
+export const UBOAT_DISPLACEMENT_TONNES = 990
+
 export const METERS_TO_SCENE = MODEL_LENGTH_SCENE / MODEL_LENGTH_METERS
 
 export const SCENE_TO_METERS = MODEL_LENGTH_METERS / MODEL_LENGTH_SCENE
@@ -14,10 +24,21 @@ export const SCENE_TO_METERS = MODEL_LENGTH_METERS / MODEL_LENGTH_SCENE
 
 export const CARGO_MODEL_LENGTH_METERS = 370
 
+export const LIBERTY_SHIP_REAL_LENGTH_METERS = 135
+
+export const LIBERTY_SHIP_REAL_WIDTH_METERS = 17.3
+
+// Loaded Liberty ship waterline: 27 ft 9 in.
+export const LIBERTY_SHIP_REAL_DRAFT_METERS = 8.46
+export const LIBERTY_SHIP_MAX_PITCH_DEGREES = 0.9
+export const LIBERTY_SHIP_MAX_ROLL_DEGREES = 3
+
+export const TORPEDO_REAL_LENGTH_METERS = 7.16
+
+export const TORPEDO_REAL_DIAMETER_METERS = 0.533
+
 export const CARGO_MODEL_LENGTH_SCENE = (CARGO_MODEL_LENGTH_METERS / MODEL_LENGTH_METERS) * MODEL_LENGTH_SCENE
 
-/** 货船吃水偏移量：货船船体浸入水中较深，需正向偏移使甲板与水面平齐 */
-export const CARGO_SURFACE_MODEL_OFFSET = -6.5
 
 
 // -------------------- 深度 --------------------
@@ -66,6 +87,8 @@ export const SURFACE_MODEL_OFFSET = -0.3
 
 // -------------------- 视觉 --------------------
 
+export const UNDERWATER_WAKE_LAYER = 1
+
 export const SURFACE_BACKGROUND = new THREE.Color(0x6fb9e8)
 
 /** 潜艇刚没入水面后的近水下背景色，保留可见度但明显区别于天空。 */
@@ -77,7 +100,7 @@ export const DEEP_BACKGROUND = new THREE.Color(0x00070d)
 
 export const CARGOSHIP_HIGHT_SCENE = 25.803 //船高25.803（场景单位）
 
-export const RANGE_FACTOR = 139.518 //测距系数
+export const RANGE_FACTOR = 488.313 //测距系数，1:1 米制阶段按旧比例等比放大
 
 
 //游戏速度倍率，2026-07-14加入

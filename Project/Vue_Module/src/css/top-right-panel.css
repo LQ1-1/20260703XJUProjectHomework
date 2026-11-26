@@ -1,85 +1,117 @@
 .top-right-panel {
   position: absolute;
-  top: 80px;
-  right: 18px;
+  top: var(--hud-margin, 18px);
+  right: var(--hud-margin, 18px);
   z-index: 7;
-  display: flex;
-  width: 180px;
-  flex-direction: column;
-  gap: 10px;
-  font-family: Inter, system-ui, sans-serif;
-  pointer-events: auto;
+  display: grid;
+  width: 126px;
+  gap: 8px;
+  font-family: system-ui, sans-serif;
 }
 
 .top-right-panel__section {
-  width: 100%;
-  border: 1px solid rgba(230, 244, 255, 0.2);
-  border-radius: 8px;
-  background: rgba(2, 14, 23, 0.62);
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.25);
-  backdrop-filter: blur(8px);
+  border: 1px solid var(--hud-rim, #666653);
+  border-radius: 4px;
+  background: var(--hud-metal, #29332b);
+  box-shadow: var(--hud-shadow, 0 8px 22px #0005);
 }
 
 .top-right-panel__section--alarm {
-  padding: 10px;
+  padding: 5px;
 }
 
 .top-right-panel__alarm-button {
-  display: block;
-  width: 100%;
-  min-height: 44px;
-  border: 1px solid rgba(255, 203, 203, 0.4);
-  border-radius: 6px;
-  background: #b9131c;
-  color: #fff5f5;
-  font-size: 16px;
-  font-weight: 800;
-  letter-spacing: 0.08em;
-  cursor: pointer;
-}
-
-.top-right-panel__alarm-button:hover:not(:disabled) {
-  background: #d01b25;
-}
-
-.top-right-panel__alarm-button:active:not(:disabled) {
-  transform: translateY(1px);
-}
-
-.top-right-panel__alarm-button:disabled {
-  cursor: not-allowed;
-  opacity: 0.82;
-}
-
-.top-right-panel__section--stopwatch {
   display: flex;
   align-items: center;
   justify-content: center;
-  height: 250;
-  overflow: visible;
+  width: 100%;
+  min-height: 41px;
+  gap: 7px;
+  padding: 3px;
+  border: 1px solid #af634d;
+  border-radius: 3px;
+  background: linear-gradient(#8e3d2e, #602b23);
+  box-shadow: inset 0 1px #f4ab8e52, inset 0 -3px #2c1511;
+  color: #fff0db;
+  font: 700 12px/1.2 system-ui, sans-serif;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  cursor: pointer;
 }
 
-.top-right-panel__stopwatch {
-  width: 104px;
+.top-right-panel__lamp {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 1px solid #e27f66;
+  background: #57251e;
+}
+
+.top-right-panel__alarm-button:hover:not(:disabled) {
+  background: linear-gradient(#ac4a38, #762e22);
+}
+
+.top-right-panel__alarm-button:active:not(:disabled) {
+  box-shadow: inset 0 2px 6px #34140d;
+}
+
+.top-right-panel__alarm-button:disabled {
+  background: linear-gradient(#4d241d, #37201a);
+  cursor: not-allowed;
+}
+
+.top-right-panel__alarm-button:disabled .top-right-panel__lamp {
+  background: #ff9c72;
+  box-shadow: 0 0 8px #fb795cb5;
+}
+
+.top-right-panel__section--stopwatch {
+  display: grid;
+  place-items: center;
+  padding: 8px 0 5px;
+  background: radial-gradient(ellipse at 50% 40%, #2f3a30, #171e19 71%);
+}
+
+.top-right-panel__stopwatch.mechanical-stopwatch {
+  width: 78px;
 }
 
 @media (max-width: 600px) {
   .top-right-panel {
-    top: 12px;
-    right: 12px;
-    width: 148px;
+    width: 98px;
+    gap: 4px;
+  }
+
+  .top-right-panel__section--alarm {
+    padding: 3px;
   }
 
   .top-right-panel__alarm-button {
-    min-height: 40px;
-    font-size: 14px;
+    min-height: 35px;
+    font-size: 11px;
+  }
+
+  .top-right-panel__stopwatch.mechanical-stopwatch {
+    width: 56px;
+  }
+}
+
+@media (max-height: 520px) and (orientation: landscape) {
+  .top-right-panel {
+    display: flex;
+    align-items: flex-start;
+    width: auto;
+  }
+
+  .top-right-panel__alarm-button {
+    min-width: 82px;
   }
 
   .top-right-panel__section--stopwatch {
-    height: 112px;
+    padding: 4px;
   }
 
-  .top-right-panel__stopwatch {
-    width: 85px;
+  .top-right-panel__stopwatch.mechanical-stopwatch {
+    width: 49px;
   }
 }

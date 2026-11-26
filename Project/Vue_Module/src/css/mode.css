@@ -1,133 +1,253 @@
 .mode-container {
-  position: relative;
-  min-height: 100vh;
+  --menu-ink: #e9e0ca;
+  --menu-brass: #c4a674;
+  --menu-mono: 'IBM Plex Mono', ui-monospace, 'SFMono-Regular', Consolas, monospace;
+  display: grid;
+  align-items: center;
+  height: 100%;
+  overflow: auto;
+  padding: clamp(12px, 3.4vw, 54px);
+  background: radial-gradient(ellipse at 54% 8%, #323a35, #141b19 64%, #0d1110);
+  color: var(--menu-ink);
+}
+
+.mode-frame {
+  width: min(100%, 1520px);
+  margin-inline: auto;
+  border: 1px solid #7d7561;
+  border-radius: 3px;
+  padding: 7px;
+  background: linear-gradient(145deg, #373e38, #202823 58%, #323831);
+  box-shadow: 0 28px 68px #0008, inset 0 0 0 1px #151914, inset 0 2px #ffffff18;
+}
+
+.mode-masthead {
   display: flex;
   align-items: center;
-  justify-content: center;
-  padding: 24px;
-  background:
-    radial-gradient(circle at 50% 22%, rgba(79, 150, 190, 0.35), transparent 34%),
-    linear-gradient(180deg, #071a26 0%, #03101a 58%, #01070d 100%);
-  font-family: Inter, system-ui, sans-serif;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px clamp(14px, 2.2vw, 28px);
+  border: 1px solid #656252;
+  border-bottom: 0;
+  background: linear-gradient(#313a33, #18201c);
 }
 
-.mode-card {
-  width: min(520px, 100%);
-  padding: 28px;
-  border: 1px solid rgba(170, 215, 242, 0.2);
-  border-radius: 8px;
-  background: rgba(5, 20, 31, 0.86);
-  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.38);
-  backdrop-filter: blur(10px);
-}
-
-.mode-card--start {
-  cursor: pointer;
-  transition:
-    border-color 160ms ease,
-    background 160ms ease,
-    transform 160ms ease;
-}
-
-.mode-card--start:hover {
-  border-color: rgba(125, 198, 239, 0.72);
-  background: rgba(8, 30, 46, 0.92);
-  transform: translateY(-1px);
-}
-
-.mode-card--start:active {
-  transform: translateY(0);
-}
-
-.mode-header {
-  text-align: center;
-}
-
-.mode-header p {
-  margin: 0 0 8px;
-  color: rgba(155, 204, 232, 0.86);
+.mode-identity,
+.mode-audio {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
   font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.18em;
+  font-weight: 650;
+  letter-spacing: 0.12em;
 }
 
-.mode-header h1 {
-  margin: 0;
-  color: #eef8ff;
-  font-size: 24px;
-  font-weight: 800;
-  letter-spacing: 0;
+.mode-identity__mark {
+  position: relative;
+  width: 25px;
+  height: 25px;
+  border: 1px solid #b99b68;
+  border-radius: 50%;
+  background: repeating-conic-gradient(from -5deg, #b99b684c 0 2deg, transparent 2deg 30deg);
 }
 
-.mode-actions {
+.mode-identity__mark::after {
+  position: absolute;
+  inset: 5px;
+  background: #d2bd8b;
+  clip-path: polygon(73% 0, 58% 58%, 0 100%, 41% 43%);
+  content: '';
+}
+
+.mode-audio {
+  min-height: 36px;
+  padding: 5px 10px;
+  border: 1px solid #6a6c5a;
+  border-radius: 3px;
+  background: #1c231f;
+  color: #ddd7c1;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.mode-audio:hover {
+  border-color: var(--menu-brass);
+}
+
+.mode-audio__lamp {
+  width: 7px;
+  height: 7px;
+  border: 1px solid #85886d;
+  border-radius: 50%;
+  background: #42483d;
+}
+
+.mode-audio[aria-pressed='true'] .mode-audio__lamp {
+  background: #c0d59d;
+  box-shadow: 0 0 9px #b1d48666;
+}
+
+.mode-hero {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
-  margin-top: 28px;
+  align-items: center;
+  min-height: clamp(420px, 66vh, 740px);
+  border: 1px solid #656252;
+  padding: clamp(25px, 6vw, 100px);
+  background:
+    linear-gradient(90deg, #0d1614e8 0%, #0c1713aa 28%, #0b151329 66%, #05100b00),
+    linear-gradient(0deg, #101b1799, transparent 40%),
+    #202c27 url('/assets/menu/north-atlantic.webp') 62% center / cover no-repeat;
 }
 
-.mode-option {
-  min-height: 128px;
-  padding: 18px 14px;
-  border: 1px solid rgba(188, 224, 246, 0.18);
-  border-radius: 8px;
-  background: rgba(10, 34, 51, 0.9);
-  color: #eef8ff;
-  cursor: pointer;
-  transition:
-    border-color 160ms ease,
-    background 160ms ease,
-    transform 160ms ease;
+.mode-hero__content {
+  width: fit-content;
+  max-width: 100%;
 }
 
-.mode-option:hover {
-  border-color: rgba(125, 198, 239, 0.72);
-  background: rgba(15, 53, 79, 0.96);
-  transform: translateY(-1px);
+.mode-type {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: #dcc397;
+  font: 600 clamp(11px, 1.1vw, 15px)/1.2 var(--menu-mono);
+  letter-spacing: 0.23em;
 }
 
-.mode-option:active {
-  transform: translateY(0);
+.mode-type::before {
+  width: 28px;
+  height: 1px;
+  background: #ab9165;
+  content: '';
 }
 
-.mode-option span {
-  display: block;
-  margin-bottom: 12px;
-  color: rgba(155, 204, 232, 0.82);
-  font-size: 12px;
-  font-weight: 800;
+.mode-hero h1 {
+  margin: 9px 0 12px;
+  color: #efe8d4;
+  font: 700 clamp(52px, 9vw, 144px)/0.94 Georgia, 'Times New Roman', serif;
+  letter-spacing: -0.07em;
+  text-shadow: 0 5px 28px #000a;
+}
+
+.mode-subtitle {
+  color: #e6dcc2;
+  font-size: clamp(18px, 2.2vw, 28px);
+  font-weight: 650;
   letter-spacing: 0.14em;
 }
 
-.mode-option strong {
+.mode-launch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: min(284px, 100%);
+  min-height: 70px;
+  gap: 22px;
+  margin-top: clamp(24px, 4vw, 48px);
+  padding: 10px 16px;
+  border: 1px solid #e2c38c;
+  border-radius: 3px;
+  background: linear-gradient(#dab983, #a7814c);
+  box-shadow: inset 0 1px #fff4bf8c, inset 0 -3px #40301950, 0 8px 0 #151714b0, 0 14px 30px #0009;
+  color: #211b13;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mode-launch:hover {
+  background: linear-gradient(#e4c993, #bd9861);
+}
+
+.mode-launch:active {
+  transform: translateY(2px);
+}
+
+.mode-launch strong,
+.mode-launch small {
   display: block;
-  font-size: 22px;
-  font-weight: 800;
-  letter-spacing: 0;
 }
 
-.mode-option--online {
-  box-shadow: inset 0 0 0 1px rgba(93, 169, 222, 0.12);
+.mode-launch strong {
+  font-size: 18px;
+  font-weight: 750;
+  letter-spacing: 0.09em;
 }
 
-.mode-option--demo {
-  box-shadow: inset 0 0 0 1px rgba(255, 218, 142, 0.12);
+.mode-launch small {
+  color: #3e311f;
+  font-size: 11px;
+  letter-spacing: 0.12em;
 }
 
-.mode-option--offline {
-  box-shadow: inset 0 0 0 1px rgba(135, 209, 186, 0.12);
+.mode-launch__arrow {
+  padding-left: 15px;
+  border-left: 1px solid #4e3c2850;
+  font-size: 25px;
+  line-height: 1;
 }
 
-@media (max-width: 560px) {
+.mode-frame button:focus-visible {
+  outline: 2px solid #f6d89e;
+  outline-offset: 3px;
+}
+
+.mode-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 18px;
+  padding: 16px clamp(14px, 2.2vw, 28px);
+  border: 1px solid #656252;
+  border-top: 0;
+  background: #171e1a;
+}
+
+.mode-controls div {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.mode-controls dt {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.mode-controls kbd {
+  min-width: 21px;
+  padding: 3px 5px;
+  border: 1px solid #716b55;
+  border-bottom: 2px solid #443b2a;
+  border-radius: 2px;
+  background: #2b3128;
+  color: #f0d6a5;
+  font: 600 10px/1.2 var(--menu-mono);
+  text-align: center;
+}
+
+.mode-controls dd {
+  color: #d1cbb8;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+@media (max-width: 680px) {
   .mode-container {
-    padding: 16px;
+    align-items: start;
   }
 
-  .mode-card {
-    padding: 22px;
+  .mode-hero {
+    align-items: end;
+    min-height: clamp(345px, 65svh, 560px);
+    background-position: 62% center;
+    background-image:
+      linear-gradient(0deg, #0d1614f5, #111b17b8 35%, transparent 80%),
+      linear-gradient(90deg, #07100e33, transparent),
+      url('/assets/menu/north-atlantic.webp');
   }
 
-  .mode-actions {
-    grid-template-columns: 1fr;
+  .mode-controls {
+    justify-content: start;
   }
 }

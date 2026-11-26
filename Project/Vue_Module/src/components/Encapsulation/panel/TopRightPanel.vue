@@ -21,7 +21,8 @@ const emit = defineEmits<{
         :disabled="props.isAlarmActive"
         @click="emit('alarm')"
       >
-        {{ props.isAlarmActive ? `ALARM ${props.alarmRemainingSeconds}s` : 'ALARM' }}
+        <span class="top-right-panel__lamp" aria-hidden="true"></span>
+        {{ props.isAlarmActive ? `警报 ${props.alarmRemainingSeconds}s` : '紧急警报' }}
       </button>
     </section>
 

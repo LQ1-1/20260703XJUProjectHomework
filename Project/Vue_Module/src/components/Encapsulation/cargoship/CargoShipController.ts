@@ -20,12 +20,38 @@ import type { Updatable } from '../engine/GameEngine'
 import type { GameEngine } from '../engine/GameEngine'
 import type { CollisionEntitySnapshot, CollisionEvent } from '../modules/hitdetect'
 import { CollisionDecision, CollisionSituationType } from '../modules/hitdetect.ts'
-import { normalizeSubmarine, disposeObject } from '../modules/modelUtils'
+import {
+  normalizeObjectToRealDimensions,
+  disposeObject,
+  type ModelRealDimensions,
+} from '../modules/modelUtils'
 import { findPropellerMeshes, updatePropellerRotation } from '../modules/propellerAnimation'
 import { MapCode } from '../../../common/map/mapcode'
-import { CARGO_MODEL_LENGTH_SCENE, CARGO_SURFACE_MODEL_OFFSET, METERS_TO_SCENE, SINK_DEPTH } from '../constant/sceneUnits'
+import {
+  CARGO_MODEL_LENGTH_SCENE,
+  LIBERTY_SHIP_REAL_DRAFT_METERS,
+  LIBERTY_SHIP_REAL_LENGTH_METERS,
+  LIBERTY_SHIP_MAX_PITCH_DEGREES,
+  LIBERTY_SHIP_MAX_ROLL_DEGREES,
+  METERS_TO_SCENE,
+  SINK_DEPTH,
+} from '../constant/sceneUnits'
 import { GameEntityRegistry } from '../entitymanager/GameEntityRegistry.ts'
 import type { OceanSurfaceSample } from '../ocean/OceanSimulation.ts'
+
+// Waterline probes from the normalized Liberty hull and the highest propeller blade.
+export const LIBERTY_SHIP_WATERLINE_CLEARANCE = {
+  deck: ([
+    [-62, 4.35, 4.5],
+    [-42, 3.85, 7],
+    [-22, 3.6, 7.5],
+    [0, 3.7, 7.5],
+    [22, 4.15, 7.1],
+    [43, 5.45, 6.3],
+    [59, 6.2, 4.2],
+  ] as const).flatMap(([x, y, z]) => [new THREE.Vector3(x, y, z), new THREE.Vector3(x, y, -z)]),
+  propeller: [new THREE.Vector3(-62.2, -2.17, -0.3)],
+}
 
 export interface CargoShipOptions {
   /** 唯一标识（用于碰撞、战役状态同步等） */
@@ -46,6 +72,8 @@ export interface CargoShipOptions {
 
   /** 模型管理对象 */
   entityRegistry: GameEntityRegistry
+  metersToScene?: number
+  realDimensions?: ModelRealDimensions
 }
 
 export class CargoShipController implements Updatable {
@@ -67,6 +95,7 @@ export class CargoShipController implements Updatable {
 
   public isDestroyed = false  //商船是否被击沉
   public isSink = false //商船是否下沉到底，沉底后碰撞检测失效
+  private isPhysicsControlled = false
 
   private movementDelta = new THREE.Vector3()
   private readonly sinkPitch = THREE.MathUtils.degToRad(-45)
@@ -106,26 +135,23 @@ export class CargoShipController implements Updatable {
     const headingRad = THREE.MathUtils.degToRad(90 - options.headingDegrees)
 
     // 3. 速度：节 → 场景单位/秒
-    const speedScene = (options.speedKnots * 1852 * METERS_TO_SCENE) / 3600
+    const metersToScene = options.metersToScene ?? METERS_TO_SCENE
+    const speedScene = (options.speedKnots * 1852 * metersToScene) / 3600
 
     // 4. 加载模型
     const loader = new GLTFLoader()
     const gltf = await loader.loadAsync(options.modelUrl)
-    const visual = gltf.scene
-    normalizeSubmarine(visual, CARGO_MODEL_LENGTH_SCENE, CARGO_SURFACE_MODEL_OFFSET)
+    const model = gltf.scene
+    const size = new THREE.Box3().setFromObject(model, true).getSize(new THREE.Vector3())
+    if (size.z > size.x) model.rotation.y = Math.PI / 2
 
-    // 修正模型默认朝向：确保船头沿 +X（与潜艇一致）
-    const box = new THREE.Box3().setFromObject(visual)
-    const size = box.getSize(new THREE.Vector3())
-    if (size.z > size.x) {
-      // 模型船头默认沿 Z 轴，旋转 90° 使船头对齐 +X
-      visual.rotation.y = Math.PI / 2
-      // 旋转后重新居中
-      const rotatedBox = new THREE.Box3().setFromObject(visual)
-      const center = rotatedBox.getCenter(new THREE.Vector3())
-      visual.position.x -= center.x
-      visual.position.z -= center.z
-    }
+    // Keep the scaling axes fixed after the imported model's heading is corrected.
+    const visual = new THREE.Group()
+    visual.add(model)
+    normalizeObjectToRealDimensions(visual, options.realDimensions ?? {
+      length: CARGO_MODEL_LENGTH_SCENE,
+      draft: LIBERTY_SHIP_REAL_DRAFT_METERS * CARGO_MODEL_LENGTH_SCENE / LIBERTY_SHIP_REAL_LENGTH_METERS,
+    }, true)
 
     visual.traverse((child) => {
       if (!(child instanceof THREE.Mesh)) return
@@ -140,7 +166,7 @@ export class CargoShipController implements Updatable {
     })
 
     // 5. 读取归一化后的模型尺寸
-    const bbox = new THREE.Box3().setFromObject(visual)
+    const bbox = new THREE.Box3().setFromObject(visual, true)
     const modelSize = bbox.getSize(new THREE.Vector3())
 
     // 6. 创建根节点
@@ -216,6 +242,8 @@ export class CargoShipController implements Updatable {
       directionMultiplier: -1,
     })
 
+    if (this.isPhysicsControlled) return
+
     this.root.rotation.y = this.heading
 
     this.movementDelta.set(
@@ -228,6 +256,7 @@ export class CargoShipController implements Updatable {
 
   /** 跟随海面波浪高度 */
   updateHeight(sampledWaterHeight: number): void {
+    if (this.isPhysicsControlled) return
     if (this.isDestroyed) return
     this.root.position.y = sampledWaterHeight
     this.visual.rotation.x = THREE.MathUtils.damp(this.visual.rotation.x, 0, 1.8, 1 / 60)
@@ -236,6 +265,7 @@ export class CargoShipController implements Updatable {
 
   /** 跟随海面高度与法线姿态 */
   updateSurface(sample: OceanSurfaceSample, delta: number): void {
+    if (this.isPhysicsControlled) return
     if (this.isDestroyed) return
     this.root.position.y = sample.height
     this.updateWaveAttitudeFromNormal(sample.normal)
@@ -248,6 +278,10 @@ export class CargoShipController implements Updatable {
     if (this.isDestroyed) return
     this.isDestroyed = true
     this.currentSpeed = 0
+  }
+
+  enablePhysicsControl(): void {
+    this.isPhysicsControlled = true
   }
 
   private updateSinking(delta: number): void {
@@ -290,9 +324,10 @@ export class CargoShipController implements Updatable {
     const rightZ = Math.cos(this.heading)
     const slopeForward = gradientX * forwardX + gradientZ * forwardZ
     const slopeRight = gradientX * rightX + gradientZ * rightZ
-    const maxSurfaceAngle = THREE.MathUtils.degToRad(10)
-    this.wavePitch = THREE.MathUtils.clamp(Math.atan(slopeForward), -maxSurfaceAngle, maxSurfaceAngle)
-    this.waveRoll = THREE.MathUtils.clamp(-Math.atan(slopeRight), -maxSurfaceAngle, maxSurfaceAngle)
+    const maxPitch = THREE.MathUtils.degToRad(LIBERTY_SHIP_MAX_PITCH_DEGREES)
+    const maxRoll = THREE.MathUtils.degToRad(LIBERTY_SHIP_MAX_ROLL_DEGREES)
+    this.wavePitch = THREE.MathUtils.clamp(Math.atan(slopeForward), -maxPitch, maxPitch)
+    this.waveRoll = THREE.MathUtils.clamp(-Math.atan(slopeRight), -maxRoll, maxRoll)
   }
 
   handleCollision(_event: CollisionEvent, self: CollisionEntitySnapshot): void {
@@ -316,10 +351,9 @@ export class CargoShipController implements Updatable {
         break
 
       case CollisionSituationType.Cargoship_Hits_Cargoship:
-
-        //停船，并反向行驶
-        this.currentSpeed = 0
-        this.heading = this.heading * -1
+        // 碰撞兜底：减速并小角度避让，避免直接反向导致船队混乱。
+        this.currentSpeed *= 0.35
+        this.heading += THREE.MathUtils.degToRad(18)
         break
 
       case CollisionSituationType.Torpedor_Hits_Submarine:

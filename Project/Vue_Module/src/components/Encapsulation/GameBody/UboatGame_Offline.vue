@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 
+import PeriscopeDroplets from '../aimingsight/PeriscopeDroplets.vue'
 import { GameEngine } from '../engine/GameEngine.ts'
 import { InputController } from '../engine/InputController.ts'
 import { CameraController } from '../engine/CameraController.ts'
@@ -11,7 +12,7 @@ import {
   ALARM_BUFF_DURATION_SECONDS,
   SubmarineController,
 } from '../uboat/SubmarineController.ts'
-import { CargoShipController } from '../cargoship/CargoShipController.ts'
+import { CargoShipController, LIBERTY_SHIP_WATERLINE_CLEARANCE } from '../cargoship/CargoShipController.ts'
 import { OceanController } from '../ocean/OceanController.ts'
 import { OceanWeatherController } from '../ocean/OceanWeatherController.ts'
 import { tuneSunMaterials, disposeObject } from '../modules/modelUtils.ts'
@@ -26,6 +27,28 @@ import {
 import VoyageMap from '../../../common/map/VoyageMap.vue'
 import PlayAudio from '../../../common/audiotool/PlayAudio.ts'
 import { MapCode } from '../../../common/map/mapcode.ts'
+import {
+  LIBERTY_SHIP_REAL_DRAFT_METERS,
+  LIBERTY_SHIP_MAX_PITCH_DEGREES,
+  LIBERTY_SHIP_MAX_ROLL_DEGREES,
+  LIBERTY_SHIP_REAL_LENGTH_METERS,
+  LIBERTY_SHIP_REAL_WIDTH_METERS,
+  UBOAT_REAL_DRAFT_METERS,
+  UBOAT_DISPLACEMENT_TONNES,
+  UBOAT_REAL_HEIGHT_METERS,
+  UBOAT_REAL_LENGTH_METERS,
+  UBOAT_REAL_WIDTH_METERS,
+  TORPEDO_REAL_DIAMETER_METERS,
+  TORPEDO_REAL_LENGTH_METERS,
+} from '../constant/sceneUnits.ts'
+import { MarinePhysicsController, type VesselWaterContact } from '../physics/MarinePhysicsController.ts'
+import {
+  deriveBuoyancySectionProfile,
+  deriveMeshBuoyancyVolume,
+  type BuoyancyProxyOptions,
+} from '../physics/BuoyancyProxy.ts'
+import { VesselSplashParticleSystem } from '../physics/VesselSplashParticleSystem.ts'
+import { VesselWakeFoamSystem } from '../physics/VesselWakeFoamSystem.ts'
 
 import '../../../css/test-3d-programized-ocean.css'
 
@@ -49,24 +72,30 @@ const alarmAudioUrl = ''
 
 
 // -------------------- 海洋配置 --------------------
-const OCEAN_SIZE = 1200
+const OCEAN_SIZE = 5200
+const WAVE_PATCH_SIZE = 640
 const OCEAN_SEGMENTS = 256
 const SUN_OFFSET = new THREE.Vector3(-180, 115, -220)
 const SUN_DIRECTION = SUN_OFFSET.clone().normalize()
 
 const SURFACE_DEPTH_EPSILON_SCENE = 0.02
-const SCENE_TO_METERS = 77 / 22 // MODEL_LENGTH_METERS / MODEL_LENGTH_SCENE
-const UNDERWATER_UI_DEPTH_METERS = 11 //控制UnderWaterStatusPanel显示的深度指标, 潜深超过这个值后显示UnderWaterStatusPanel界面
+const METERS_TO_SCENE = 1
+const SCENE_TO_METERS = 1
 const MAP_MIN = 0
 const MAP_MAX = 12150
 const INITIAL_SUBMARINE_DISTANCE = 1600
 const CONVOY_ROWS = 4
 const CONVOY_COLUMNS = 5
-const CONVOY_LATERAL_SPACING = 261
-const CONVOY_LONGITUDINAL_SPACING_MIN = 130
-const CONVOY_LONGITUDINAL_SPACING_MAX = 210
-const CONVOY_POSITION_JITTER = 50
-const CONVOY_SPEED_KNOTS = 7
+const CONVOY_SPACING_MULTIPLIER = 1.5
+const CONVOY_LATERAL_SPACING = 261 * CONVOY_SPACING_MULTIPLIER
+const CONVOY_LONGITUDINAL_SPACING_MIN = 130 * CONVOY_SPACING_MULTIPLIER
+const CONVOY_LONGITUDINAL_SPACING_MAX = 210 * CONVOY_SPACING_MULTIPLIER
+const CONVOY_POSITION_JITTER = 50 * CONVOY_SPACING_MULTIPLIER
+const CONVOY_SPEED_MIN_KNOTS = 7
+const CONVOY_SPEED_MAX_KNOTS = 12
+const CONVOY_AVOIDANCE_RADIUS = 340
+const CONVOY_DANGER_RADIUS = 230
+const CONVOY_EMERGENCY_RADIUS = 175
 const TORPEDO_REPLENISH_SECONDS = 5 * 60
 const OFFLINE_TORPEDO_COUNT = 14
 
@@ -78,6 +107,7 @@ interface ConvoyPlan {
   ships: {
     worldPosition: { x: number; z: number }
     headingDegrees: number
+    speedKnots: number
   }[]
   center: THREE.Vector3
 }
@@ -102,6 +132,9 @@ const isAimingViewActive = ref(false)
 const commandedSpeedFraction = ref<number | null>(null)
 const remainingTorpedoes = ref(14)
 const targetDefaultHeight = ref(0)
+const windDirectionDegrees = ref(0)
+const windSpeedMetersPerSecond = ref(0)
+const weatherKind = ref('')
 const isAlarmActive = ref(false)
 const alarmRemainingSeconds = ref(0)
 
@@ -109,19 +142,11 @@ const alarmRemainingSeconds = ref(0)
 const loadingLabel = computed(() => `${Math.round(loadingProgress.value)}%`)
 const speedKnots = computed(() => speedKmh.value / 1.852)
 const isSubmerged = computed(() => depthMeters.value > 0)
+const windLabel = computed(() =>
+  `风向 ${Math.round(windDirectionDegrees.value).toString().padStart(3, '0')}° / ${windSpeedMetersPerSecond.value.toFixed(1)} m/s`,
+)
 
 let countFButtonDown = 0
-
-// 始终显示 Panel；深水时最大化，其余场景左下角精简显示
-const underwaterStatusMode = computed<'full' | 'compact'>(() =>
-  depthMeters.value > UNDERWATER_UI_DEPTH_METERS && !isAimingViewActive.value ? 'full' : 'compact',
-)
-
-const showUnderwaterStatus = computed(() => true)
-
-const showUnderwaterScreen = computed(
-  () => depthMeters.value > UNDERWATER_UI_DEPTH_METERS && !isAimingViewActive.value,
-)
 
 // -------------------- 非响应式引用 --------------------
 let engine: GameEngine | undefined
@@ -131,6 +156,9 @@ let submarine: SubmarineController | undefined
 let cargoShips: CargoShipController[] = []
 let ocean: OceanController | undefined
 let weather: OceanWeatherController | undefined
+let marinePhysics: MarinePhysicsController | undefined
+let vesselSplashParticles: VesselSplashParticleSystem | undefined
+let vesselWakeFoam: VesselWakeFoamSystem | undefined
 let hitDetect: HitDetectSystem | undefined
 let sunModel: THREE.Object3D | undefined
 let hintTimer: ReturnType<typeof setTimeout> | undefined
@@ -145,6 +173,8 @@ let torpedoReplenishTimer: ReturnType<typeof setTimeout> | undefined
 let convoySpawnInProgress = false
 let currentConvoySide: ConvoySide | undefined
 let isOfflineGameDisposed = false
+const cargoCruiseSpeeds = new Map<string, number>()
+const cargoCruiseHeadings = new Map<string, number>()
 
 // -------------------- 面板引用 --------------------
 const statusPanelRef = ref<InstanceType<typeof UnderwaterStatusPanel> | null>(null)
@@ -159,6 +189,14 @@ let entityRegistry: GameEntityRegistry | undefined
 function updateLoadingProgress(url: string, event: ProgressEvent<EventTarget>) {
   const nextProgress = updateLoadingProgressValue(fileProgress, url, event)
   if (nextProgress !== undefined) loadingProgress.value = nextProgress
+}
+
+function updateWindDisplay(): void {
+  if (!weather) return
+  const wind = weather.getWindDisplayState()
+  windDirectionDegrees.value = wind.directionDegrees
+  windSpeedMetersPerSecond.value = wind.speed
+  weatherKind.value = wind.weather
 }
 
 // -------------------- 限制提示 --------------------
@@ -265,6 +303,7 @@ function createRandomConvoyPlan(): ConvoyPlan {
         z: position.z,
       },
       headingDegrees,
+      speedKnots: randomBetween(CONVOY_SPEED_MIN_KNOTS, CONVOY_SPEED_MAX_KNOTS),
     }
     ships.push(ship)
     center.add(new THREE.Vector3(ship.worldPosition.x, 0, ship.worldPosition.z))
@@ -297,6 +336,7 @@ function createInitialSubmarinePosition(convoyCenter: THREE.Vector3): { x: numbe
 function disposeCargoShip(ship: CargoShipController): void {
   engine?.removeUpdatable(ship)
   hitDetect?.unregister(ship.id)
+  marinePhysics?.unregister(ship.id)
   ship.dispose()
 }
 
@@ -305,7 +345,77 @@ function clearCargoShips(): void {
     disposeCargoShip(ship)
   }
   cargoShips = []
+  cargoCruiseSpeeds.clear()
+  cargoCruiseHeadings.clear()
   currentConvoySide = undefined
+}
+
+function normalizeAngleRadians(value: number): number {
+  return Math.atan2(Math.sin(value), Math.cos(value))
+}
+
+function dampAngleRadians(current: number, target: number, lambda: number, delta: number): number {
+  const diff = normalizeAngleRadians(target - current)
+  return normalizeAngleRadians(current + diff * (1 - Math.exp(-lambda * delta)))
+}
+
+function updateConvoyAvoidance(delta: number): void {
+  if (cargoShips.length <= 1) return
+
+  const speedTargets = new Map<CargoShipController, number>()
+  const headingOffsets = new Map<CargoShipController, number>()
+  for (const ship of cargoShips) {
+    speedTargets.set(ship, cargoCruiseSpeeds.get(ship.id) ?? ship.currentSpeed)
+    headingOffsets.set(ship, 0)
+  }
+
+  for (let i = 0; i < cargoShips.length; i += 1) {
+    const a = cargoShips[i]!
+    if (a.isDestroyed || a.isSink) continue
+    for (let j = i + 1; j < cargoShips.length; j += 1) {
+      const b = cargoShips[j]!
+      if (b.isDestroyed || b.isSink) continue
+      const deltaX = b.root.position.x - a.root.position.x
+      const deltaZ = b.root.position.z - a.root.position.z
+      const distance = Math.hypot(deltaX, deltaZ)
+      if (distance >= CONVOY_AVOIDANCE_RADIUS || distance <= 0.001) continue
+
+      const strength = THREE.MathUtils.clamp(
+        (CONVOY_AVOIDANCE_RADIUS - distance) / (CONVOY_AVOIDANCE_RADIUS - CONVOY_EMERGENCY_RADIUS),
+        0,
+        1,
+      )
+      const aForward = new THREE.Vector3(Math.cos(a.heading), 0, -Math.sin(a.heading))
+      const separation = new THREE.Vector3(deltaX / distance, 0, deltaZ / distance)
+      const bIsAheadOfA = aForward.dot(separation) > 0
+      const trailing = bIsAheadOfA ? a : b
+      const leading = bIsAheadOfA ? b : a
+      const trailingCruise = cargoCruiseSpeeds.get(trailing.id) ?? trailing.currentSpeed
+      const leadingCruise = cargoCruiseSpeeds.get(leading.id) ?? leading.currentSpeed
+      const dangerFactor = distance < CONVOY_DANGER_RADIUS ? 0.35 : 0.62
+      speedTargets.set(trailing, Math.min(speedTargets.get(trailing) ?? trailingCruise, trailingCruise * (1 - strength * dangerFactor)))
+      if (distance < CONVOY_DANGER_RADIUS) {
+        speedTargets.set(leading, Math.min(speedTargets.get(leading) ?? leadingCruise, leadingCruise * 0.88))
+      }
+
+      const cross = aForward.x * separation.z - aForward.z * separation.x
+      const sideSign = cross >= 0 ? -1 : 1
+      const offset = THREE.MathUtils.degToRad(10) * strength * sideSign
+      headingOffsets.set(a, (headingOffsets.get(a) ?? 0) + offset)
+      headingOffsets.set(b, (headingOffsets.get(b) ?? 0) - offset)
+
+      if (distance < CONVOY_EMERGENCY_RADIUS) {
+        speedTargets.set(trailing, 0)
+      }
+    }
+  }
+
+  for (const ship of cargoShips) {
+    const targetSpeed = speedTargets.get(ship) ?? ship.currentSpeed
+    const targetHeading = normalizeAngleRadians((cargoCruiseHeadings.get(ship.id) ?? ship.heading) + (headingOffsets.get(ship) ?? 0))
+    ship.currentSpeed = THREE.MathUtils.damp(ship.currentSpeed, targetSpeed, 1.8, delta)
+    ship.heading = dampAngleRadians(ship.heading, targetHeading, 1.2, delta)
+  }
 }
 
 async function spawnConvoy(plan = createRandomConvoyPlan()): Promise<void> {
@@ -319,8 +429,14 @@ async function spawnConvoy(plan = createRandomConvoyPlan()): Promise<void> {
         id: uuidv4(),
         worldPosition: ship.worldPosition,
         headingDegrees: ship.headingDegrees,
-        speedKnots: CONVOY_SPEED_KNOTS,
+        speedKnots: ship.speedKnots,
         modelUrl: cargoshipUrl,
+        metersToScene: METERS_TO_SCENE,
+        realDimensions: {
+          length: LIBERTY_SHIP_REAL_LENGTH_METERS,
+          width: LIBERTY_SHIP_REAL_WIDTH_METERS,
+          draft: LIBERTY_SHIP_REAL_DRAFT_METERS,
+        },
         entityRegistry: entityRegistry!,
       }),
     ))
@@ -335,10 +451,46 @@ async function spawnConvoy(plan = createRandomConvoyPlan()): Promise<void> {
     cargoShips = nextShips
     currentConvoySide = plan.side
     targetDefaultHeight.value = cargoShips[0]?.modelHeight ?? targetDefaultHeight.value
+    for (const ship of cargoShips) {
+      cargoCruiseSpeeds.set(ship.id, ship.currentSpeed)
+      cargoCruiseHeadings.set(ship.id, ship.heading)
+    }
 
     for (const ship of cargoShips) {
+      ship.enablePhysicsControl()
       engine.addUpdatable(ship)
       hitDetect?.registerCargoShip(ship)
+      const cargoProxy: BuoyancyProxyOptions = {
+        length: LIBERTY_SHIP_REAL_LENGTH_METERS,
+        width: LIBERTY_SHIP_REAL_WIDTH_METERS,
+        height: Math.max(ship.modelHeight, LIBERTY_SHIP_REAL_DRAFT_METERS + 6),
+        draft: LIBERTY_SHIP_REAL_DRAFT_METERS,
+        stations: 13,
+        beamShape: 'box' as const,
+      }
+      cargoProxy.sectionProfile = deriveBuoyancySectionProfile(ship.visual, ship.root, cargoProxy)
+      cargoProxy.volumeCells = deriveMeshBuoyancyVolume(ship.visual, ship.root, cargoProxy, { x: 6, y: 3, z: 3 })
+      marinePhysics?.registerVessel({
+        id: ship.id,
+        root: ship.root,
+        proxy: cargoProxy,
+        targetSpeed: () => ship.currentSpeed,
+        targetHeading: () => ship.heading,
+        attitudeResponse: 0.82,
+        maxPitchDegrees: LIBERTY_SHIP_MAX_PITCH_DEGREES,
+        maxRollDegrees: LIBERTY_SHIP_MAX_ROLL_DEGREES,
+        attitudeMode: 'rigidBody',
+        targetDraft: LIBERTY_SHIP_REAL_DRAFT_METERS,
+        waterlineClearance: LIBERTY_SHIP_WATERLINE_CLEARANCE,
+        draftHoldStrength: 0.85,
+        buoyancyResponse: 0.38,
+        waterlineResponse: 0.24,
+        angularDamping: 110,
+        isActive: () => !ship.isDestroyed,
+        onWaterContact: (contact) => emitVesselEffects(
+          ship.root, LIBERTY_SHIP_REAL_LENGTH_METERS, LIBERTY_SHIP_REAL_WIDTH_METERS, contact,
+        ),
+      })
     }
 
     if (nextShips[0]) {
@@ -474,6 +626,12 @@ function handleSpaceFire() {
   scheduleTorpedoSalvo(plans)
 }
 
+function emitVesselEffects(root: THREE.Object3D, length: number, width: number, contact: VesselWaterContact): void {
+  const emitter = { root, length, width, ...contact }
+  vesselSplashParticles?.emitFromVessel(emitter)
+  vesselWakeFoam?.emitFromVessel(emitter)
+}
+
 function scheduleTorpedoSalvo(plans: TorpedoLaunchPlan[]) {
   salvoInProgress = true
   let completed = 0
@@ -482,6 +640,30 @@ function scheduleTorpedoSalvo(plans: TorpedoLaunchPlan[]) {
     const timer = setTimeout(async () => {
       const torpedo = await submarine?.fireTorpedo(plan)
       if (torpedo) {
+        torpedo.enablePhysicsControl()
+        torpedo.onDisposed = (disposedTorpedo) => {
+          hitDetect?.unregister(disposedTorpedo.id)
+          marinePhysics?.unregister(disposedTorpedo.id)
+        }
+        marinePhysics?.registerVessel({
+          id: torpedo.id,
+          root: torpedo.root,
+          proxy: {
+            length: TORPEDO_REAL_LENGTH_METERS,
+            width: TORPEDO_REAL_DIAMETER_METERS,
+            height: TORPEDO_REAL_DIAMETER_METERS,
+            draft: TORPEDO_REAL_DIAMETER_METERS * 0.5,
+            stations: 7,
+            beamShape: 'ellipse',
+          },
+          targetSpeed: () => torpedo.currentSpeed,
+          targetHeading: () => torpedo.heading,
+          targetDraft: () => torpedo.depth + TORPEDO_REAL_DIAMETER_METERS * 0.5,
+          draftHoldStrength: 10.5,
+          attitudeResponse: 1.8,
+          maxPitchDegrees: 1.2,
+          maxRollDegrees: 1,
+        })
         hitDetect?.registerTorpedo(torpedo)
         statusPanelRef.value?.markTubesFired([plan.tubeId])
         scheduleTorpedoReplenishIfNeeded()
@@ -506,7 +688,11 @@ onMounted(async () => {
 
   // 1. 创建引擎
   try {
-    engine = new GameEngine({ container })
+    engine = new GameEngine({
+      container,
+      cameraFar: 6000,
+      metersPerUnit: SCENE_TO_METERS,
+    })
   } catch (error) {
     console.error('Failed to create WebGL renderer:', error)
     loadingError.value = '浏览器无法创建 WebGL 画面，请检查硬件加速设置。'
@@ -518,21 +704,46 @@ onMounted(async () => {
   input.attach(engine.renderer.domElement)
 
   // 3. 相机控制器
-  cameraCtrl = new CameraController(engine.camera, engine.controls)
+  engine.controls.minDistance = 30
+  engine.controls.maxDistance = 260
+  cameraCtrl = new CameraController(engine.camera, engine.controls, {
+    defaultOffset: new THREE.Vector3(85, 35, 90),
+    defaultTargetHeight: 4.5,
+  })
 
   // 4. 海洋
   ocean = new OceanController({
     oceanSize: OCEAN_SIZE,
+    wavePatchSize: WAVE_PATCH_SIZE,
+    waveHeightScale: 0.45,
     oceanSegments: OCEAN_SEGMENTS,
     sunDirection: SUN_DIRECTION,
     renderer: engine.renderer,
-    scene: engine.scene,
-    camera: engine.camera,
   })
   engine.scene.add(ocean.mesh)
+  engine.setOcean(ocean)
   engine.addUpdatable(ocean)
   weather = new OceanWeatherController(engine, ocean)
   engine.addUpdatable(weather)
+  updateWindDisplay()
+  const physics = await MarinePhysicsController.create(ocean)
+  if (isOfflineGameDisposed) {
+    physics.dispose()
+    return
+  }
+  marinePhysics = physics
+  vesselSplashParticles = new VesselSplashParticleSystem({
+    scene: engine.scene,
+    ocean,
+    maxParticles: 2200,
+  })
+  engine.addUpdatable(vesselSplashParticles)
+  vesselWakeFoam = new VesselWakeFoamSystem({
+    scene: engine.scene,
+    ocean,
+    maxParticles: 2600,
+  })
+  engine.addUpdatable(vesselWakeFoam)
 
   // 5. 加载模型（潜艇 + 太阳，并行）
   const loader = new GLTFLoader()
@@ -546,7 +757,10 @@ onMounted(async () => {
       loader.loadAsync(sunUrl),
     ])
 
-    if (!engine) return
+    if (isOfflineGameDisposed) {
+      disposeObject(sunGltf.scene)
+      return
+    }
 
     // 太阳
     sunModel = sunGltf.scene
@@ -558,7 +772,7 @@ onMounted(async () => {
 
     // 潜艇
     //用户操作的潜艇
-    submarine = await SubmarineController.create(
+    const player = await SubmarineController.create(
       engine,
       input,
       cameraCtrl, {
@@ -569,9 +783,22 @@ onMounted(async () => {
       isPlayerControlled: true,
       modelUrl: submarineUrl,
       torpedoModelUrl: torpedoUrl,
+      metersToScene: METERS_TO_SCENE,
+      sceneToMeters: SCENE_TO_METERS,
+      realDimensions: {
+        length: UBOAT_REAL_LENGTH_METERS,
+        width: UBOAT_REAL_WIDTH_METERS,
+        height: UBOAT_REAL_HEIGHT_METERS,
+        draft: UBOAT_REAL_DRAFT_METERS,
+      },
       entityRegistry
     })
 
+    if (isOfflineGameDisposed) {
+      player.dispose()
+      return
+    }
+    submarine = player
     submarineWorldX.value = submarine.root.position.x
     submarineWorldZ.value = submarine.root.position.z
     headingDegrees.value = submarine.compassHeading
@@ -593,6 +820,41 @@ onMounted(async () => {
     }
 
     submarine.onLimitNotice = (msg) => showLimitNotice(msg)
+    submarine.enablePhysicsControl()
+    const submarineProxy: BuoyancyProxyOptions = {
+      length: UBOAT_REAL_LENGTH_METERS,
+      width: UBOAT_REAL_WIDTH_METERS,
+      height: UBOAT_REAL_HEIGHT_METERS,
+      draft: UBOAT_REAL_DRAFT_METERS,
+      stations: 11,
+      beamShape: 'ellipse',
+    }
+    submarineProxy.sectionProfile = deriveBuoyancySectionProfile(submarine.visual, submarine.root, submarineProxy)
+    submarineProxy.volumeCells = deriveMeshBuoyancyVolume(submarine.visual, submarine.root, submarineProxy, { x: 9, y: 5, z: 5 })
+    marinePhysics.registerVessel({
+      id: submarine.id,
+      root: submarine.root,
+      proxy: submarineProxy,
+      massKg: UBOAT_DISPLACEMENT_TONNES * 1000,
+      uprightStability: 1.35,
+      attitudeResponse: 0.95,
+      maxPitchDegrees: 2.6,
+      maxRollDegrees: 3.4,
+      attitudeMode: 'rigidBody',
+      targetDraft: () => UBOAT_REAL_DRAFT_METERS + player.targetDepth,
+      maxVerticalSpeed: () => player.maxPhysicsVerticalSpeed,
+      draftHoldStrength: 1.25,
+      buoyancyResponse: 0.52,
+      waterlineResponse: 0.32,
+      angularDamping: 92,
+      targetSpeed: () => submarine?.currentSpeed ?? 0,
+      targetHeading: () => submarine?.heading ?? 0,
+      isActive: () => !player.isDestroyed,
+      onMotion: (speed, depth) => player.syncPhysicsMotion(speed, depth),
+      onWaterContact: (contact) => emitVesselEffects(
+        player.root, UBOAT_REAL_LENGTH_METERS, UBOAT_REAL_WIDTH_METERS, contact,
+      ),
+    })
 
     //注册碰撞检测
     hitDetect = new HitDetectSystem({ scene: engine.scene })
@@ -600,6 +862,8 @@ onMounted(async () => {
     engine.addUpdatable(hitDetect)
 
     await spawnConvoy(initialConvoyPlan)
+    if (isOfflineGameDisposed) return
+    engine.addUpdatable(marinePhysics)
 
     // F 键：瞄准切换
     input.onAction = (code, pressed) => {
@@ -634,25 +898,20 @@ onMounted(async () => {
     const oceanUpdatable = ocean
     const originalOceanUpdate = oceanUpdatable.update.bind(oceanUpdatable)
     oceanUpdatable.update = (delta: number) => {
+      if (submarine) oceanUpdatable.follow(submarine.root.position)
+      originalOceanUpdate(delta)
       if (submarine) {
-        oceanUpdatable.follow(submarine.root.position)
         submarine.setSampledSurface(
           oceanUpdatable.sampleSurfaceAt(submarine.root.position.x, submarine.root.position.z),
         )
-        // 货船跟随波浪高度
-        for (const ship of cargoShips) {
-          ship.updateSurface(
-            oceanUpdatable.sampleSurfaceAt(ship.root.position.x, ship.root.position.z),
-            delta,
-          )
-        }
+        updateConvoyAvoidance(delta)
         scheduleNextConvoyIfNeeded()
       }
-      originalOceanUpdate(delta)
       // 同步更新太阳位置
       if (submarine && engine) {
         engine.updateSunAndLight(submarine.root.position)
       }
+      updateWindDisplay()
     }
 
     // 完成加载
@@ -693,6 +952,12 @@ onBeforeUnmount(() => {
     disposeObject(sunModel)
   }
   ocean?.dispose()
+  if (marinePhysics && engine) engine.removeUpdatable(marinePhysics)
+  marinePhysics?.dispose()
+  if (vesselSplashParticles && engine) engine.removeUpdatable(vesselSplashParticles)
+  vesselSplashParticles?.dispose()
+  if (vesselWakeFoam && engine) engine.removeUpdatable(vesselWakeFoam)
+  vesselWakeFoam?.dispose()
   if (weather && engine) engine.removeUpdatable(weather)
   weather?.dispose()
   input?.detach()
@@ -704,21 +969,16 @@ onBeforeUnmount(() => {
 
 <template>
   <section ref="viewer" class="viewer" aria-label="3D 潜艇模拟器">
-    <div v-if="isLoaded" class="online-room-bar">
+    <header v-if="isLoaded" class="online-room-bar">
       <div>
-        <span>OFFLINE</span>
         <strong>离线巡航</strong>
+        <small>{{ windLabel }} · {{ weatherKind }}</small>
       </div>
-      <el-button type="danger" size="small" @click="returnToMode">
-        返回模式选择
-      </el-button>
-    </div>
-
-    <!-- 深水渐变遮罩 -->
-    <div v-if="isLoaded && showUnderwaterScreen" class="underwater-screen" aria-hidden="true"></div>
+      <button class="game-back-button" type="button" @click="returnToMode">返回入口</button>
+    </header>
 
     <!-- HUD 面板 -->
-    <UnderwaterStatusPanel ref="statusPanelRef" v-if="isLoaded && showUnderwaterStatus" :mode="underwaterStatusMode"
+    <UnderwaterStatusPanel ref="statusPanelRef" v-if="isLoaded" :force-compact="isAimingViewActive"
       :depth-meters="depthMeters" :speed-knots="speedKnots" :heading-degrees="headingDegrees"
       :periscope-relative-bearing-degrees="periscopeRelativeBearingDegrees" :navigation-state="navigationState"
       :submarine-world-x="submarineWorldX" :submarine-world-z="submarineWorldZ"
@@ -737,6 +997,7 @@ onBeforeUnmount(() => {
       @pointerdown="cameraCtrl?.handlePointerDown($event)" @pointermove="cameraCtrl?.handlePointerMove($event)"
       @pointerup="cameraCtrl?.handlePointerUp($event)" @pointercancel="cameraCtrl?.handlePointerUp($event)"
       @pointerleave="cameraCtrl?.handlePointerUp($event)">
+      <PeriscopeDroplets v-if="engine && navigationState === '潜望镜视角'" :engine="engine" />
       <img :src="periscopeSightUrl" alt="" aria-hidden="true" draggable="false" />
     </div>
 

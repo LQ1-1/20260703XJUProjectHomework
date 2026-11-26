@@ -11,7 +11,11 @@ import * as THREE from 'three'
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import type { SubmarineController } from '../uboat/SubmarineController'
 import { AimingViewController } from '../aimingsight/AimingViewController'
-import { SURFACE_DEPTH_EPSILON_SCENE, SCENE_TO_METERS } from '../constant/sceneUnits'
+
+export interface CameraControllerOptions {
+  defaultOffset?: THREE.Vector3
+  defaultTargetHeight?: number
+}
 
 export class CameraController {
   private camera: THREE.PerspectiveCamera
@@ -20,16 +24,29 @@ export class CameraController {
 
   /** 上一帧潜艇位置，用于计算相机位移增量 */
   private previousSubmarinePosition = new THREE.Vector3()
+  private smoothedFollowTarget = new THREE.Vector3()
+  private hasSmoothedFollowTarget = false
+  private diveCameraOffset = 0
+  private diveZoom = 1
+  private readonly orbitOffset = new THREE.Vector3()
+  private readonly surfaceMinDistance: number
+  private readonly surfaceMaxDistance: number
 
-  /** 保存进入瞄准模式前的相机和 controls 状态 */
-  private savedCameraPosition = new THREE.Vector3()
-  private savedControlsTarget = new THREE.Vector3()
-  private hasSavedState = false
+  private readonly defaultOffset: THREE.Vector3
+  private readonly defaultTargetHeight: number
 
-  constructor(camera: THREE.PerspectiveCamera, controls: OrbitControls) {
+  constructor(
+    camera: THREE.PerspectiveCamera,
+    controls: OrbitControls,
+    options: CameraControllerOptions = {},
+  ) {
     this.camera = camera
     this.controls = controls
+    this.surfaceMinDistance = controls.minDistance
+    this.surfaceMaxDistance = controls.maxDistance
     this.aimingView = new AimingViewController()
+    this.defaultOffset = options.defaultOffset?.clone() ?? new THREE.Vector3(25, 11, 27)
+    this.defaultTargetHeight = options.defaultTargetHeight ?? 0.2
   }
 
   get isAiming(): boolean {
@@ -47,47 +64,88 @@ export class CameraController {
   /** 初始化相机位置（水面第三人称视角） */
   initDefaultPosition(target: THREE.Vector3): void {
     this.camera.position.set(
-      target.x + 25,
-      target.y + 11,
-      target.z + 27,
+      target.x + this.defaultOffset.x,
+      target.y + this.defaultOffset.y,
+      target.z + this.defaultOffset.z,
     )
-    this.controls.target.set(target.x, target.y + 0.2, target.z)
+    this.controls.target.set(target.x, target.y + this.defaultTargetHeight, target.z)
     this.previousSubmarinePosition.copy(target)
+    this.smoothedFollowTarget.copy(target)
+    this.hasSmoothedFollowTarget = true
+    this.diveCameraOffset = 0
+    this.diveZoom = 1
+    this.controls.minDistance = this.surfaceMinDistance
+    this.controls.maxDistance = this.surfaceMaxDistance
   }
 
   /** 每帧更新：相机跟随潜艇位移增量 */
-  update(submarine: SubmarineController): void {
+  update(submarine: SubmarineController, deltaSeconds = 1 / 60): void {
     if (this.aimingView.isActive) {
       // 瞄准模式：检查深度有效性，更新瞄准相机
       const notice = this.aimingView.updateValidity(submarine)
-      if (notice && this.aimingView.mode === 'none') {
-        this.exitAiming()
+      if (!notice) {
+        this.aimingView.updateCamera(this.camera, submarine)
+        this.controls.enabled = false
+        return
       }
-      this.aimingView.updateCamera(this.camera, submarine, submarine.sampledWaterHeight)
-      this.controls.enabled = false
-      return
+      this.exitAiming()
+      submarine.onLimitNotice?.(notice)
     }
 
-    // 非瞄准模式：相机 delta 跟随
-    const delta = submarine.root.position.clone().sub(this.previousSubmarinePosition)
+    if (!this.hasSmoothedFollowTarget) {
+      this.smoothedFollowTarget.copy(submarine.root.position)
+      this.previousSubmarinePosition.copy(submarine.root.position)
+      this.hasSmoothedFollowTarget = true
+    }
+
+    const horizontalSmoothing = 1 - Math.exp(-deltaSeconds * 7.5)
+    const verticalSmoothing = 1 - Math.exp(-deltaSeconds * 2.2)
+    this.smoothedFollowTarget.x = THREE.MathUtils.lerp(
+      this.smoothedFollowTarget.x,
+      submarine.root.position.x,
+      horizontalSmoothing,
+    )
+    this.smoothedFollowTarget.z = THREE.MathUtils.lerp(
+      this.smoothedFollowTarget.z,
+      submarine.root.position.z,
+      horizontalSmoothing,
+    )
+    this.smoothedFollowTarget.y = THREE.MathUtils.lerp(
+      this.smoothedFollowTarget.y,
+      submarine.root.position.y,
+      verticalSmoothing,
+    )
+
+    // 非瞄准模式：相机跟随平滑后的潜艇位置，过滤浮力高频抖动
+    const delta = this.smoothedFollowTarget.clone().sub(this.previousSubmarinePosition)
     this.camera.position.add(delta)
     this.controls.target.add(delta)
+    const depthMeters = submarine.depthMeters
+    const submersion = THREE.MathUtils.smoothstep(depthMeters, 4, 25)
+    const targetDiveOffset = -0.7 * this.defaultOffset.y * submersion
+    const nextDiveOffset = THREE.MathUtils.damp(this.diveCameraOffset, targetDiveOffset, 2.4, deltaSeconds)
+    this.camera.position.y += nextDiveOffset - this.diveCameraOffset
+    this.diveCameraOffset = nextDiveOffset
 
-    // 深度超过阈值时禁用 OrbitControls 手动旋转
-    const depthMeters = submarine.currentDepth * SCENE_TO_METERS
+    const deep = THREE.MathUtils.smoothstep(depthMeters, 25, 100)
+    const targetZoom = 1 - 0.52 * submersion - 0.18 * deep
+    const nextZoom = THREE.MathUtils.damp(this.diveZoom, targetZoom, 2.4, deltaSeconds)
+    this.orbitOffset.subVectors(this.camera.position, this.controls.target).multiplyScalar(nextZoom / this.diveZoom)
+    this.camera.position.copy(this.controls.target).add(this.orbitOffset)
+    this.controls.minDistance = this.surfaceMinDistance * nextZoom
+    this.controls.maxDistance = this.surfaceMaxDistance * nextZoom
+    this.diveZoom = nextZoom
+
+    // 深度超过阈值时禁用 OrbitControls 手动旋转。
     this.controls.enabled = depthMeters <= 100
+    if (!this.controls.enabled) this.camera.lookAt(this.controls.target)
 
-    this.previousSubmarinePosition.copy(submarine.root.position)
+    this.previousSubmarinePosition.copy(this.smoothedFollowTarget)
   }
 
   /** 尝试切换瞄准/潜望镜视角 */
   toggleAiming(submarine: SubmarineController): string | null {
-    const message = this.aimingView.toggle(submarine, this.camera, this.controls)
-    if (message === null && this.aimingView.isActive) {
-      // 进入了瞄准模式，保存退出后的恢复状态
-      // （AimingViewController 内部已保存）
-    }
-    return message
+    return this.aimingView.toggle(submarine, this.camera, this.controls)
   }
 
   /** 强制退出瞄准模式 */

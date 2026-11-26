@@ -9,19 +9,19 @@
  * - 管理水下视觉效果（背景色、雾密度、灯光强度随深度变化）
  */
 import * as THREE from 'three'
+import type { OceanController } from '../ocean/OceanController'
+import { UnderwaterParticles } from '../ocean/UnderwaterParticles'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import {
   SURFACE_BACKGROUND,
   SUBMERGED_BACKGROUND,
   DEEP_BACKGROUND,
+  SCENE_TO_METERS,
+  UNDERWATER_WAKE_LAYER,
 } from '../constant/sceneUnits'
 
 export interface Updatable {
   update(delta: number, time: number): void
-}
-
-export interface UnderwaterAppearanceOptions {
-  fogDensityMultiplier?: number
 }
 
 export interface AtmosphereOptions {
@@ -41,6 +41,7 @@ export interface GameEngineOptions {
   cameraFov?: number
   cameraNear?: number
   cameraFar?: number
+  metersPerUnit?: number
   surfaceBackground?: THREE.Color
   deepBackground?: THREE.Color
   sunOffset?: THREE.Vector3
@@ -51,11 +52,15 @@ const DEFAULT_OPTIONS: Required<Omit<GameEngineOptions, 'container'>> = {
   cameraFov: 42,
   cameraNear: 0.05,
   cameraFar: 1200,
+  metersPerUnit: SCENE_TO_METERS,
   surfaceBackground: SURFACE_BACKGROUND,
   deepBackground: DEEP_BACKGROUND,
   sunOffset: new THREE.Vector3(-180, 115, -220),
   sunModelScale: 52,
 }
+
+const UNDERWATER_FILL = new THREE.Color(0x75cbd1)
+const UNDERWATER_SUN = new THREE.Color(0xa3f0e8)
 
 export class GameEngine {
   public readonly scene: THREE.Scene
@@ -73,8 +78,17 @@ export class GameEngine {
   private keyLightTarget!: THREE.Object3D
   private rimLight!: THREE.DirectionalLight
   private sunModel: THREE.Object3D | undefined
-  private backgroundDome!: THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial>
 
+  private ocean: OceanController | undefined
+  private readonly underwaterParticles: UnderwaterParticles
+  private readonly metersPerUnit: number
+  private signedCameraDepth = 0
+  get cameraWaterDepthMeters(): number {
+    return this.signedCameraDepth
+  }
+
+  private cameraDepthMeters = 0
+  private readonly underwaterColor = SUBMERGED_BACKGROUND.clone()
   private readonly sunOffset: THREE.Vector3
   private readonly sunModelScale: number
 
@@ -100,8 +114,8 @@ export class GameEngine {
     this.scene = new THREE.Scene()
     this.scene.background = opts.surfaceBackground.clone()
     this.scene.fog = new THREE.FogExp2(opts.surfaceBackground, 0.0008)
-    this.backgroundDome = this.createHorizonBackground(opts.surfaceBackground, SUBMERGED_BACKGROUND)
-    this.scene.add(this.backgroundDome)
+    this.metersPerUnit = opts.metersPerUnit
+    this.underwaterParticles = new UnderwaterParticles(this.scene, this.metersPerUnit)
 
     // 相机
     this.camera = new THREE.PerspectiveCamera(
@@ -183,9 +197,6 @@ export class GameEngine {
 
   /** 更新太阳和方向光的位置，使其始终围绕跟随目标 */
   updateSunAndLight(followTarget: THREE.Vector3): void {
-    this.backgroundDome.position.x = followTarget.x
-    this.backgroundDome.position.z = followTarget.z
-
     if (!this.hasSunModel) return
     const sunPosition = followTarget.clone().add(this.sunOffset)
     this.sunModel?.position.copy(sunPosition)
@@ -219,9 +230,6 @@ export class GameEngine {
       this.scene.background = options.environmentMap ?? this.atmosphere.surfaceBackground
     }
 
-    const uniforms = this.backgroundDome.material.uniforms
-    ;(uniforms.uSurfaceColor?.value as THREE.Color | undefined)?.copy(this.atmosphere.surfaceBackground)
-    ;(uniforms.uSubmergedColor?.value as THREE.Color | undefined)?.copy(this.atmosphere.submergedBackground)
     if (this.scene.fog instanceof THREE.FogExp2) {
       this.scene.fog.color.copy(this.atmosphere.fogColor)
       this.scene.fog.density = 0.0008 * this.atmosphere.fogDensityMultiplier
@@ -241,35 +249,45 @@ export class GameEngine {
     this.updatables.delete(updatable)
   }
 
-  /** 根据深度更新水下视觉效果（雾、灯光）；背景由海平面穹顶固定分层。 */
-  updateUnderwaterAppearance(
-    depthSceneUnits: number,
-    depthMeters: number,
-    options: UnderwaterAppearanceOptions = {},
-  ): void {
-    if (!(this.scene.fog instanceof THREE.FogExp2)) {
-      return
+  surfaceHeightAt(x: number, z: number): number {
+    return this.ocean?.sampleSurfaceAt(x, z).height ?? 0
+  }
+
+  setOcean(ocean: OceanController): void {
+    this.ocean = ocean
+  }
+
+  private updateWaterAppearance(delta: number, cameraDepth: number): void {
+    const fog = this.scene.fog
+    if (!(fog instanceof THREE.FogExp2)) return
+
+    const underwater = cameraDepth > 0
+    this.cameraDepthMeters = underwater ? THREE.MathUtils.damp(this.cameraDepthMeters, cameraDepth, 10, delta) : 0
+    const depth = this.cameraDepthMeters
+    const deep = THREE.MathUtils.smoothstep(depth, 8, 100)
+    const daylight = Math.exp(-depth * 0.027)
+    const atmosphere = this.atmosphere
+    this.underwaterColor.copy(atmosphere.submergedBackground).lerp(DEEP_BACKGROUND, deep)
+    // A submerged eye always sees water scatter, even a few centimeters below a wave.
+    fog.color.copy(underwater ? this.underwaterColor : atmosphere.fogColor)
+    fog.density = underwater
+      ? THREE.MathUtils.lerp(0.012, 0.043, deep) * this.metersPerUnit
+      : 0.0008 * atmosphere.fogDensityMultiplier
+
+    this.hemisphereLight.color.setHex(0xdff5ff)
+    this.keyLight.color.setHex(0xfff1d6)
+    if (underwater) {
+      this.hemisphereLight.color.copy(UNDERWATER_FILL)
+      this.keyLight.color.copy(UNDERWATER_SUN)
     }
+    this.hemisphereLight.intensity = THREE.MathUtils.lerp(0.27, 3.4, daylight) * atmosphere.hemisphereIntensityMultiplier
+    this.keyLight.intensity = THREE.MathUtils.lerp(0.08, 6.2, daylight) * atmosphere.keyLightIntensityMultiplier
+    this.rimLight.intensity = THREE.MathUtils.lerp(0.38, 2.6, daylight) * atmosphere.rimLightIntensityMultiplier
+    const submerged = THREE.MathUtils.smoothstep(depth, 0, 1.4)
+    this.underwaterParticles.update(this.camera.position, delta, submerged * daylight, atmosphere.keyLightIntensityMultiplier)
 
-    const surfaceBg = this.atmosphere.surfaceBackground
-    const submergedBg = this.atmosphere.submergedBackground
-    const deepBg = DEEP_BACKGROUND
-    const submergeFactor = THREE.MathUtils.smoothstep(depthMeters, 0.02, 3)
-    const depthFactor = THREE.MathUtils.smoothstep(depthMeters, 12, 80)
-
-    this.scene.fog.color.lerpColors(surfaceBg, submergedBg, submergeFactor)
-    this.scene.fog.color.lerp(this.atmosphere.fogColor, 0.35)
-    this.scene.fog.color.lerp(deepBg, depthFactor)
-    const submergedFogDensity = THREE.MathUtils.lerp(0.0008, 0.006, submergeFactor)
-    const fogDensity = THREE.MathUtils.lerp(submergedFogDensity, 0.03, depthFactor)
-    this.scene.fog.density =
-      fogDensity * (options.fogDensityMultiplier ?? 1) * this.atmosphere.fogDensityMultiplier
-    this.hemisphereLight.intensity =
-      THREE.MathUtils.lerp(3.4, 0.22, depthFactor) * this.atmosphere.hemisphereIntensityMultiplier
-    this.keyLight.intensity =
-      THREE.MathUtils.lerp(6.2, 0.28, depthFactor) * this.atmosphere.keyLightIntensityMultiplier
-    this.rimLight.intensity =
-      THREE.MathUtils.lerp(2.6, 0.75, depthFactor) * this.atmosphere.rimLightIntensityMultiplier
+    // The sky stays available to the refraction pass. The main underwater view uses water in-scatter.
+    this.scene.background = atmosphere.environmentMap ?? atmosphere.surfaceBackground
   }
 
   private startLoop(): void {
@@ -287,55 +305,22 @@ export class GameEngine {
       }
 
       if (this.controls.enabled) this.controls.update()
+      // Keep underside foam out of the reflection and refraction captures.
+      this.camera.layers.disable(UNDERWATER_WAKE_LAYER)
+      if (this.ocean) {
+        const { x, y, z } = this.camera.position
+        const cameraDepth = (this.ocean.sampleSurfaceAt(x, z).height - y) * this.metersPerUnit
+        this.signedCameraDepth = cameraDepth
+        this.updateWaterAppearance(delta, cameraDepth)
+        this.ocean.renderWaterViews(this.scene, this.camera, cameraDepth, this.metersPerUnit, this.underwaterColor)
+        if (cameraDepth > 0) {
+          this.camera.layers.enable(UNDERWATER_WAKE_LAYER)
+          if (this.scene.fog instanceof THREE.FogExp2) this.scene.background = this.scene.fog.color
+        }
+      }
       this.renderer.render(this.scene, this.camera)
     }
     render()
-  }
-
-  /**
-   * 以世界 Y=0 作为海平面，将天空和水下背景固定分开。
-   * 球体随玩家水平移动，始终位于相机远处，不会形成可见边缘。
-   */
-  private createHorizonBackground(
-    surfaceColor: THREE.Color,
-    submergedColor: THREE.Color,
-  ): THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial> {
-    const geometry = new THREE.SphereGeometry(1000, 32, 16)
-    const material = new THREE.ShaderMaterial({
-      side: THREE.BackSide,
-      depthWrite: false,
-      fog: false,
-      uniforms: {
-        uSurfaceColor: { value: surfaceColor.clone() },
-        uSubmergedColor: { value: submergedColor.clone() },
-      },
-      vertexShader: `
-        varying float vWorldY;
-
-        void main() {
-          vWorldY = (modelMatrix * vec4(position, 1.0)).y;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      fragmentShader: `
-        uniform vec3 uSurfaceColor;
-        uniform vec3 uSubmergedColor;
-
-        varying float vWorldY;
-
-        void main() {
-          float aboveSurface = smoothstep(-1.0, 1.0, vWorldY);
-          gl_FragColor = vec4(mix(uSubmergedColor, uSurfaceColor, aboveSurface), 1.0);
-
-          #include <tonemapping_fragment>
-          #include <colorspace_fragment>
-        }
-      `,
-    })
-    const dome = new THREE.Mesh(geometry, material)
-    dome.name = 'HorizonBackground'
-    dome.renderOrder = -100
-    return dome
   }
 
   /** 彻底清理引擎，释放所有 GPU 资源 */
@@ -343,8 +328,7 @@ export class GameEngine {
     cancelAnimationFrame(this.animationFrame)
     this.resizeObserver?.disconnect()
     this.controls.dispose()
-    this.backgroundDome.geometry.dispose()
-    this.backgroundDome.material.dispose()
+    this.underwaterParticles.dispose()
     this.renderer.dispose()
     this.renderer.domElement.remove()
   }
